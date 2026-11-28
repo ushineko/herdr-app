@@ -113,6 +113,47 @@ Split a pane (default: the focused one) "right" or "down" with a new terminal, o
 | `mod` | no |
 | `props` | no |
 
+## `pane.stack`
+
+Add a nested tab to a pane (default: the focused one): a new terminal, or a mod (`mod`, its `props`), as another member of the pane's stack (it becomes one if it isn't), after the member the stack shows. It is shown and focused unless focus is false.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `argv` | no |
+| `folder` | no |
+| `mod` | no |
+| `props` | no |
+| `focus` | no |
+
+## `pane.show`
+
+Show a nested tab (a stack's member) in this window and focus it; focus false shows it without moving the keyboard to another place.
+
+| Argument | Required |
+|---|---|
+| `pane` | yes |
+| `focus` | no |
+
+## `pane.move_in_stack`
+
+Move a nested tab (default: the focused pane) among its stack's members: to a position (1 = first), or `by` places left (-) or right (+), wrapping.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `index` | no |
+| `by` | no |
+
+## `pane.unstack`
+
+Take a nested tab (default: the focused pane) out of its stack and put it beside the stack, "right" (default) or "down". A stack left with one member becomes that pane.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `direction` | no |
+
 ## `pane.close`
 
 Close a pane and end its terminal.
@@ -134,12 +175,14 @@ Start a terminal: as a new tab (place "tab", default), or "right"/"down" of the 
 
 ## `terminal.keep`
 
-Give a running terminal without a pane (a sub-agent) a pane: a new tab, or "right"/"down".
+Give a running terminal without a pane (a sub-agent) a pane: a new tab, "right"/"down", or "stack": a nested tab of `pane` (default: the focused one), shown unless focus is false.
 
 | Argument | Required |
 |---|---|
 | `terminal` | yes |
 | `place` | no |
+| `pane` | no |
+| `focus` | no |
 
 ## `terminal.park`
 
