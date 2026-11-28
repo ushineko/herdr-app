@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Installs the latest CI build of a fork branch (ushineko/<branch>, default
-# nested-tabs) from its rolling prerelease `build-<branch>`
-# (.github/workflows/ushineko-builds.yml). Public downloads: no gh login needed.
+# Installs a CI build of the fork (.github/workflows/ushineko-builds.yml):
+#   install-build [branch]    the latest build of ushineko/<branch> (default
+#                             nested-tabs), its rolling prerelease build-<branch>
+#   install-build 0.1.18-ushineko.1   that fork version's release (fork-v<version>)
+# Public downloads: no gh login needed. Windows: install-build.ps1.
 #
 #   Linux:  the binary goes to $HERDR_APP_BIN (default
 #           ~/.local/share/herdr-app/herdr-app, where the release installer puts
@@ -12,8 +14,8 @@
 # Quit and reopen Herdr afterwards. A running app keeps its old binary.
 set -euo pipefail
 
-branch=${1:-nested-tabs}
-tag="build-${branch//\//-}"
+ref=${1:-nested-tabs}
+if [[ $ref =~ ^v?[0-9] ]]; then tag="fork-v${ref#v}"; else tag="build-${ref//\//-}"; fi
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) asset=herdr-app-linux-x86_64.tar.gz ;;
   Darwin-arm64) asset=herdr-app-macos-aarch64.tar.gz ;;

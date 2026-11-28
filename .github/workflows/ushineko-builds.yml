@@ -1,5 +1,8 @@
 # Fork builds (ushineko): release binaries of each fork branch (ushineko/<name>),
-# attached to a rolling prerelease `build-<name>` that every push replaces.
+# attached to a rolling prerelease `build-<name>` that every push replaces; and of
+# each fork version tag (`fork-v0.1.18-ushineko.1`), attached to that version's
+# release with its CHANGELOG.md section as notes. The `fork-` prefix keeps
+# upstream's release.yml (tags `v*`) from running.
 # Unsigned (macOS: signed ad hoc by ushineko/install-build); no upload anywhere
 # else. Upstream's release.yml needs Herdr's signing and storage secrets, so it
 # doesn't run here.
@@ -8,6 +11,7 @@ name: ushineko-builds
 on:
   push:
     branches: ["ushineko/**"]
+    tags: ["fork-v*"]
   workflow_dispatch:
 
 permissions:
@@ -92,7 +96,7 @@ jobs:
           path: dist/*
           retention-days: 7
 
-  prerelease:
+  publish:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -103,7 +107,25 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.ref_type == 'tag'
+        with:
+          sparse-checkout: CHANGELOG.md
+          persist-credentials: false
+      - name: Publish the version's release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=${GITHUB_REF_NAME#fork-v}
+          # Its section of CHANGELOG.md: from its heading to the next one.
+          awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "CHANGELOG.md has no section for $version" >&2; exit 1; }
+          gh release create "$GITHUB_REF_NAME" dist/* --target "$GITHUB_SHA" \
+            --title "herdr-app $version (ushineko fork)" --notes-file notes.md
       - name: Replace the branch's prerelease
+        if: github.ref_type == 'branch'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

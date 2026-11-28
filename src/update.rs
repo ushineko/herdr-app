@@ -400,6 +400,8 @@ fn version_of(app: &Path) -> Option<String> {
 }
 
 /// `a` is a later version than `b` (semver; `0.2.0-rc.1` comes before `0.2.0`).
+/// ushineko: a fork build (`0.1.18-ushineko.2`) comes after the release it's based
+/// on, and fork builds compare by their number, so What's new shows the fork's notes.
 pub(crate) fn newer(a: &str, b: &str) -> bool {
     fn parts(v: &str) -> (Vec<u64>, Option<&str>) {
         let (core, pre) = v.trim_start_matches('v').split_once('-').map_or((v.trim_start_matches('v'), None), |(c, p)| (c, Some(p)));
@@ -407,11 +409,20 @@ pub(crate) fn newer(a: &str, b: &str) -> bool {
     }
     let ((ca, pa), (cb, pb)) = (parts(a), parts(b));
     match ca.cmp(&cb) {
-        std::cmp::Ordering::Equal => match (pa, pb) {
-            (None, Some(_)) => true,
-            (Some(x), Some(y)) => x > y,
-            _ => false,
-        },
+        std::cmp::Ordering::Equal => {
+            let fork = |p: Option<&str>| p.and_then(|p| p.strip_prefix("ushineko.")).map(|n| n.parse::<u64>().unwrap_or(0));
+            match (pa, pb) {
+                _ if fork(pa).is_some() || fork(pb).is_some() => match (fork(pa), fork(pb)) {
+                    (Some(x), Some(y)) => x > y,
+                    // A fork build is after its release (and that release's pre-releases).
+                    (Some(_), None) => true,
+                    (None, _) => false,
+                },
+                (None, Some(_)) => true,
+                (Some(x), Some(y)) => x > y,
+                _ => false,
+            }
+        }
         o => o == std::cmp::Ordering::Greater,
     }
 }
@@ -877,6 +888,13 @@ mod tests {
         assert!(!newer("1.0.0-rc.1", "1.0.0"));
         assert!(!newer("0.1.0", "0.1.0"));
         assert!(!newer("0.0.9", "0.1.0"));
+        // ushineko: fork builds come after their release, and by number.
+        assert!(newer("0.1.18-ushineko.1", "0.1.18"));
+        assert!(!newer("0.1.18", "0.1.18-ushineko.1"));
+        assert!(newer("0.1.18-ushineko.10", "0.1.18-ushineko.9"));
+        assert!(!newer("0.1.18-ushineko.1", "0.1.18-ushineko.1"));
+        assert!(newer("0.1.19", "0.1.18-ushineko.3"));
+        assert!(newer("0.1.18-ushineko.1", "0.1.18-rc.1"));
     }
 
     #[test]

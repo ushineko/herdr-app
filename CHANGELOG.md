@@ -1,5 +1,18 @@
 # Herdr changelog
 
+## [0.1.18-ushineko.1] - 2026-11-27
+
+A build of the ushineko fork (github.com/ushineko/herdr-app), on top of 0.1.18.
+
+### New
+- **Nested tabs:** several panes in one place of a tab, one shown at a time. `pane.stack` adds a terminal or a mod (a chat beside its agent) as a nested tab; `pane.show` switches; `pane.move_in_stack` reorders; `pane.unstack` takes one out; `terminal.keep` with `place: "stack"` adopts a running terminal.
+- Each window keeps its own shown nested tab. Focusing a hidden one shows it; closing the shown one shows its neighbour; a stack left with one pane becomes that pane.
+- Split, swap, drag, resize and zoom on a nested tab act on its whole stack.
+- For mod authors: `panes()` gives every nested tab `stack: { id, index, shown }`; the strip is drawn by a pane header mod.
+
+### Fixed
+- A fork build counts as newer than the release it's based on, so What's new shows its notes.
+
 ## [0.1.18] - 2026-11-24
 
 ### New
