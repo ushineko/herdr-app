@@ -3,12 +3,14 @@ set -euo pipefail
 
 [[ $(uname -s) == Darwin ]] || { echo 'This installer requires macOS.' >&2; exit 1; }
 cd "$(dirname "$0")/.."
-cargo build --release
+# HERDR_APP_PREBUILT=<binary>: install that build (a CI artifact) instead of building here.
+bin=${HERDR_APP_PREBUILT:-target/release/herdr-app}
+[[ -n ${HERDR_APP_PREBUILT:-} ]] || cargo build --release
 
 app="$HOME/Applications/Herdr.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$HOME/.local/bin"
 # Replace atomically so installing does not interrupt a running Herdr.
-cp target/release/herdr-app "$app/Contents/MacOS/Herdr.new"
+cp "$bin" "$app/Contents/MacOS/Herdr.new"
 mv -f "$app/Contents/MacOS/Herdr.new" "$app/Contents/MacOS/Herdr"
 chmod +x "$app/Contents/MacOS/Herdr"
 cp assets/icons/Herdr.icns "$app/Contents/Resources/Herdr.icns"

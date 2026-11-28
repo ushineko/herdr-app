@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Installs the latest CI build of a fork branch (ushineko/<branch>, default
+# nested-tabs) from its rolling prerelease `build-<branch>`
+# (.github/workflows/ushineko-builds.yml). Public downloads: no gh login needed.
+#
+#   Linux:  the binary goes to $HERDR_APP_BIN (default
+#           ~/.local/share/herdr-app/herdr-app, where the release installer puts
+#           it; launchers that copy it from there pick it up when it's newer).
+#   macOS:  scripts/install-macos with the downloaded binary (~/Applications/
+#           Herdr.app, signed ad hoc, ~/.local/bin/herdr-app).
+#
+# Quit and reopen Herdr afterwards. A running app keeps its old binary.
+set -euo pipefail
+
+branch=${1:-nested-tabs}
+tag="build-${branch//\//-}"
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) asset=herdr-app-linux-x86_64.tar.gz ;;
+  Darwin-arm64) asset=herdr-app-macos-aarch64.tar.gz ;;
+  *) echo "install-build: no build for $(uname -s) $(uname -m)" >&2; exit 1 ;;
+esac
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+url="https://github.com/ushineko/herdr-app/releases/download/$tag/$asset"
+echo "Downloading $url"
+curl -fsSL "$url" -o "$tmp/$asset"
+tar xzf "$tmp/$asset" -C "$tmp"
+"$tmp/herdr-app" --version
+
+case "$(uname -s)" in
+  Linux)
+    dest=${HERDR_APP_BIN:-$HOME/.local/share/herdr-app/herdr-app}
+    mkdir -p "$(dirname "$dest")"
+    cp "$tmp/herdr-app" "$dest.new"
+    chmod 755 "$dest.new"
+    mv -f "$dest.new" "$dest"
+    echo "Installed $dest. Quit and reopen Herdr to use it."
+    ;;
+  Darwin)
+    HERDR_APP_PREBUILT="$tmp/herdr-app" "$(dirname "$0")/../scripts/install-macos"
+    ;;
+esac
