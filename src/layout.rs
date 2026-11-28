@@ -584,6 +584,26 @@ impl Node {
         })
     }
 
+    /// Makes `id` drawn: every stack on the way down to it shows the child that
+    /// leads there (ushineko spec 001: focusing a hidden member shows it).
+    /// Whether anything changed.
+    pub fn reveal(&mut self, id: &str) -> bool {
+        let Some(path) = self.path_to(id) else { return false };
+        let mut changed = false;
+        let mut node = self;
+        for next in &path[1..] {
+            if let Kind::Stack { active, .. } = &mut node.kind
+                && active.as_deref() != Some(next.as_str())
+            {
+                *active = Some(next.clone());
+                changed = true;
+            }
+            let Some(child) = node.children_mut().and_then(|c| c.iter_mut().find(|c| &c.id == next)) else { break };
+            node = child;
+        }
+        changed
+    }
+
     pub fn parent_of(&self, id: &str) -> Option<&Node> {
         let p = self.path_to(id)?;
         (p.len() >= 2).then(|| self.find(&p[p.len() - 2])).flatten()

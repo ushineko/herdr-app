@@ -247,8 +247,13 @@ impl View {
                     t.settled = v.settled;
                     set_choices(&mut t.root, &v.stacks);
                 }
+                // Focus never rests on a stack's hidden member (the document may have
+                // changed the stack since this view was saved).
+                if t.focused.as_deref().is_some_and(|f| !t.drawn(f)) {
+                    t.focused = None;
+                }
                 if t.focused.is_none() {
-                    t.focused = t.root.panes().first().map(|n| n.id.clone());
+                    t.focused = t.first_drawn();
                 }
             }
         }
@@ -490,6 +495,21 @@ mod tests {
         show(&mut m, "nowhere");
         let stack = m.tab("t").unwrap().root.find("st").unwrap();
         assert_eq!(stack.active_child().map(|c| c.id.as_str()), Some("p"));
+    }
+
+    #[test]
+    fn restored_focus_never_rests_on_a_hidden_member() {
+        let doc = Document::capture(&stacked("p"), None);
+        let mut a = Model::default();
+        doc.replace(&mut a, None);
+        a.tab_mut("t").unwrap().focused = Some("p2".into());
+        let mut view = View::capture(&a);
+        // The saved focus names p2, but its stack shows p here.
+        view.tabs.get_mut("t").unwrap().stacks.clear();
+        let mut b = Model::default();
+        doc.replace(&mut b, None);
+        view.apply(&mut b);
+        assert_eq!(b.tab("t").unwrap().focused.as_deref(), Some("p"));
     }
 }
 

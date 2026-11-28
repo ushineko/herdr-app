@@ -132,8 +132,10 @@ impl Tab {
     }
 
     /// Focuses a pane and remembers the one it leaves. A zoomed tab shows the
-    /// pane it focuses, never a hidden one.
+    /// pane it focuses, never a hidden one; a hidden member of a nested-tab
+    /// stack is shown first (ushineko spec 001, R3).
     pub fn focus(&mut self, pane: &str) {
+        self.root.reveal(pane);
         if self.zoomed.is_some() {
             self.zoomed = Some(pane.to_owned());
         }
@@ -147,9 +149,20 @@ impl Tab {
         self.focused = Some(pane.to_owned());
     }
 
-    /// The focused pane, else the first one.
+    /// The focused pane, else the first drawn one (a stack's hidden members are not).
     pub fn focused_pane(&self) -> Option<String> {
-        self.focused.clone().filter(|p| self.root.find(p).is_some()).or_else(|| self.root.panes().first().map(|n| n.id.clone()))
+        self.focused.clone().filter(|p| self.root.find(p).is_some()).or_else(|| self.first_drawn())
+    }
+
+    /// The first pane drawn (stacks' hidden members skipped), else the first pane.
+    pub fn first_drawn(&self) -> Option<String> {
+        let drawn = self.root.visible_blocks();
+        self.root.panes().into_iter().find(|p| drawn.iter().any(|d| d.id == p.id)).or_else(|| self.root.panes().first().copied()).map(|n| n.id.clone())
+    }
+
+    /// Whether pane `id` is drawn in this tab's tree (not a stack's hidden member).
+    pub fn drawn(&self, id: &str) -> bool {
+        self.root.visible_blocks().iter().any(|n| n.id == id)
     }
 
     /// What's drawn: only the zoomed pane when one is zoomed.
@@ -1147,4 +1160,55 @@ mod tests {
         assert_eq!(m.focused_pane().as_deref(), Some("x1"));
         assert_eq!(m.active_tab().map(|c| addresses(c.shown())).unwrap_or_default(), ["t1"]);
     }
+
+    // ushineko spec 001: tab t holds a nested-tab stack `st` of p and p2, p shown.
+    fn stacked() -> Model {
+        let mut m = Model::default();
+        m.add_space("s", "work", "/work", Tab::new("t", "task", "p", "t1"));
+        m.split("p", Axis::Row, "p2", "t2");
+        let root = &mut m.tab_mut("t").unwrap().root;
+        let members = root.children().to_vec();
+        root.kind = crate::layout::Kind::Row {
+            children: vec![Node::new("st", crate::layout::Kind::Stack { children: members, active: Some("p".into()), header: None })],
+        };
+        m.tab_mut("t").unwrap().focused = Some("p".into());
+        m
+    }
+
+    fn drawn_panes(m: &Model) -> Vec<String> {
+        m.tab("t").unwrap().root.visible_blocks().iter().map(|n| n.id.clone()).collect()
+    }
+
+    #[test]
+    fn focusing_a_hidden_member_shows_it() {
+        let mut m = stacked();
+        assert_eq!(drawn_panes(&m), ["p"]);
+        assert!(m.focus_pane("p2"));
+        assert_eq!(drawn_panes(&m), ["p2"]);
+        assert_eq!(m.tab("t").unwrap().focused_pane().as_deref(), Some("p2"));
+        assert_eq!(m.tab("t").unwrap().before, ["p"]);
+    }
+
+    #[test]
+    fn focusing_a_pane_inside_a_member_shows_that_member() {
+        // An unmodified build splits a member in place: the member is a column.
+        let mut m = stacked();
+        m.split("p2", Axis::Column, "p3", "t3");
+        m.focus_pane("p");
+        assert_eq!(drawn_panes(&m), ["p"]);
+        m.focus_pane("p3");
+        assert_eq!(drawn_panes(&m), ["p2", "p3"]);
+    }
+
+    #[test]
+    fn focus_never_falls_back_to_a_hidden_member() {
+        let mut m = stacked();
+        let t = m.tab_mut("t").unwrap();
+        t.focused = None;
+        assert!(t.root.reveal("p2"));
+        assert_eq!(t.focused_pane().as_deref(), Some("p2"), "the first drawn pane, not the first member");
+        assert!(!t.drawn("p") && t.drawn("p2"));
+        assert!(!t.root.reveal("p2"), "already shown: nothing changes");
+    }
 }
+
