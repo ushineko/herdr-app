@@ -5,7 +5,7 @@
 > Fork patch (ushineko/herdr-app), run day to day first, like spec 001. If it
 > proves itself, it is proposed upstream: an issue on herdrdev/herdr-app first.
 
-## Status: INCOMPLETE
+## Status: COMPLETE
 
 ## Context
 
@@ -72,15 +72,15 @@ app; this is the terminals' equivalent.
   px larger; the other is unchanged; both reflow to their own cols/rows (R1, R2).
 - [x] AC2: changing `font_size` in settings moves both, keeping the +2 (D2).
 - [x] AC3: `reset: true` returns it to the app-wide size; a mod pane is refused (R3).
-- [ ] AC4: `panes()` shows `font: {size, offset}` for terminals and null for a
+- [x] AC4: `panes()` shows `font: {size, offset}` for terminals and null for a
   mod pane (R4).
 - [x] AC5: the offset survives a window restart and a nested-tab switch;
   closing the pane removes it from view.json (R5).
-- [ ] AC6: a second window (njv-cachyos work, or the sandbox) showing the same
+- [x] AC6: a second window (njv-cachyos work, or the sandbox) showing the same
   tab keeps its own size (D1).
 - [x] AC7: unit tests for the view state (set, step, clamp, reset, close
   cleanup, serialisation skipped when empty); `just check` passes; CI green.
-- [ ] AC8: `just docs-generate` run; CHANGELOG entry for the next
+- [x] AC8: `just docs-generate` run; CHANGELOG entry for the next
   `0.1.18-ushineko.N`.
 
 ## Progress
@@ -99,9 +99,15 @@ app; this is the terminals' equivalent.
     restored, dropped with its pane, absent when empty, kept for an unloaded
     machine) and the command (`window::tests::pane_font`). `just check` passed
     on Linux; clippy shows nothing in the changed code (CI runs none).
-- Open: AC4 (`panes()` in a real mod: with herdr-mods spec 024), AC6 (two
-  windows on the same tab: after install), AC8 (this CHANGELOG entry and the
-  version are in; docs regenerated; CI to confirm).
+- 2026-11-27, 98f729e: CI green (tests on Linux, macOS and Windows, the docs
+  check, the three builds); installed from the build on the Mac, njv-cachyos
+  and win11-kvm.
+  - AC4: herdr-mods spec 024's header controls read `panes()`' `font` (17 px
+    after two steps, 15 for the other member, nothing for a chat or on the
+    released app).
+  - AC6: a njv-cachyos pane sized +2 from the Mac window: in the Mac's
+    view.json, not in the njv-cachyos window's; reset removed it.
+  - AC8: CHANGELOG entry and version 0.1.18-ushineko.2; docs regenerated.
 
 ## Out of scope
 
