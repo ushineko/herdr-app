@@ -266,10 +266,15 @@ the order the risks above are ranked.
       behave as R5/R6.
 - [ ] AC5 A mod as a member: a chat in a stack beside its agent's terminal.
 - [ ] AC6 Compatibility (R12) with the released binary in the sandbox.
-- [ ] AC6b The Herdr mobile app (closed source; it connects to herdr-core
+- [x] AC6b The Herdr mobile app (closed source; it connects to herdr-core
       over SSH) shows a space holding a stack without errors (operator,
       2026-11-27: it should not see subtabs, as before). Checked on
       njv-cachyos's default core with a scratch space.
+      Done 2026-11-27: a stack of two shells written into the document
+      (version 209), `active` naming the second. The operator: it showed only
+      "MEMBER TWO (shown member)", everything else fine, no crash. The mobile
+      app shows the document's `active` member, as the released desktop app
+      does; the scratch space was closed.
 - [ ] AC7 Day to day on njv-cachyos: the fork installed in place of the
       release, with the herdr-mods side, for a while before any upstream issue.
 - [ ] AC8 `just check` passes; `cargo clippy` clean for changed code.
@@ -281,8 +286,9 @@ the order the risks above are ranked.
 - Machine documents are shared: an unmodified window on another computer (the
   Mac, until it runs the fork) reads the same document. R12 must hold before
   the fork writes a stack into a document the Mac also shows.
-- The mobile app's handling of a `stack` node in a tab tree is unknown (its
-  source isn't public); AC6b checks it before stacks are used day to day.
+- The mobile app shows a stack's document `active` member (AC6b): the
+  document default (D4), not any window's own choice. No strip there, so the
+  other members can't be reached from the phone; worth raising upstream.
 - Upstream may want a different API; the fork's API is kept small so it can
   change.
 - Rollback: install the release again. Stacks in documents then show their
