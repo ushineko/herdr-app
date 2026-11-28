@@ -22,6 +22,11 @@ pub struct Tab {
     /// Put away (ms since the epoch): out of the lists, still running. Comes
     /// back when it's shown or one of its agents needs the person.
     pub settled: Option<u64>,
+    /// Each nested-tab stack's shown member as the machine's document has it,
+    /// by stack id: what a window with no choice of its own shows. A stack's
+    /// `active` in `root` is this window's choice, which stays out of the
+    /// document (ushineko spec 001, D4).
+    pub doc_active: BTreeMap<String, String>,
     /// Fields of its document entry this build doesn't read (a newer build's),
     /// written back as they were.
     pub rest: serde_json::Map<String, serde_json::Value>,
@@ -121,6 +126,7 @@ impl Tab {
             root: Node::container(id, Axis::Row, vec![pane]),
             zoomed: None,
             settled: None,
+            doc_active: BTreeMap::new(),
             rest: Default::default(),
         }
     }

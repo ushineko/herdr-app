@@ -56,6 +56,9 @@ struct TabView {
     before: Vec<String>,
     zoomed: Option<String>,
     settled: Option<u64>,
+    /// Each nested-tab stack's shown member in this window, by stack id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    stacks: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -70,6 +73,33 @@ pub fn qualify(id: &str, machine: Option<&str>) -> String {
 
 pub fn local<'a>(id: &'a str, machine: Option<&str>) -> &'a str {
     machine.and_then(|m| id.strip_prefix(m).and_then(|s| s.strip_prefix('/'))).unwrap_or(id)
+}
+
+/// Each stack in `root` whose `active` names one of its members: stack id → member id.
+fn stack_choices(root: &Node) -> BTreeMap<String, String> {
+    root.walk()
+        .into_iter()
+        .filter_map(|n| match &n.kind {
+            Kind::Stack { active: Some(a), children, .. } if children.iter().any(|c| &c.id == a) => Some((n.id.clone(), a.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Sets each stack's `active` from `choices`, where the choice is one of its members.
+fn set_choices(node: &mut Node, choices: &BTreeMap<String, String>) {
+    let id = node.id.clone();
+    if let Kind::Stack { active, children, .. } = &mut node.kind
+        && let Some(choice) = choices.get(&id)
+        && children.iter().any(|c| &c.id == choice)
+    {
+        *active = Some(choice.clone());
+    }
+    if let Some(children) = node.children_mut() {
+        for child in children {
+            set_choices(child, choices);
+        }
+    }
 }
 
 fn map_node(node: &mut Node, map: &impl Fn(&str) -> String) {
@@ -108,7 +138,11 @@ impl Document {
                         .tabs
                         .iter()
                         .map(|t| {
+                            // A stack's shown member in this window stays out of the document:
+                            // it keeps the one it had (a stack made here, or one whose member
+                            // is gone, takes this window's).
                             let mut root = t.root.clone();
+                            set_choices(&mut root, &t.doc_active);
                             map_node(&mut root, &map);
                             SharedTab { id: map(&t.id), name: t.name.clone(), root, rest: t.rest.clone() }
                         })
@@ -136,7 +170,8 @@ impl Document {
                 .map(|t| {
                     let mut root = t.root.clone();
                     map_node(&mut root, &map);
-                    Tab { id: map(&t.id), name: t.name.clone(), root, focused: None, before: vec![], zoomed: None, settled: None, rest: t.rest.clone() }
+                    let doc_active = stack_choices(&root);
+                    Tab { id: map(&t.id), name: t.name.clone(), root, focused: None, before: vec![], zoomed: None, settled: None, doc_active, rest: t.rest.clone() }
                 })
                 .collect(),
             rest: s.rest.clone(),
@@ -153,7 +188,7 @@ impl View {
             active: model.active.clone(),
             recent: model.recent.clone(),
             spaces: model.spaces.iter().map(|s| (s.id.clone(), s.active.clone())).collect(),
-            tabs: model.tabs().map(|t| (t.id.clone(), TabView { focused: t.focused.clone(), before: t.before.clone(), zoomed: t.zoomed.clone(), settled: t.settled })).collect(),
+            tabs: model.tabs().map(|t| (t.id.clone(), TabView { focused: t.focused.clone(), before: t.before.clone(), zoomed: t.zoomed.clone(), settled: t.settled, stacks: stack_choices(&t.root) })).collect(),
             attention: model.agents.iter().map(|(a, s)| (a.clone(), Seen { word: s.word.clone(), seen: s.seen })).collect(),
         }
     }
@@ -210,6 +245,7 @@ impl View {
                     t.zoomed = v.zoomed.as_ref().filter(|id| t.root.panes().len() >= 2 && t.root.find(id).is_some()).cloned();
                     t.before = v.before.iter().filter(|id| t.root.find(id).is_some()).cloned().collect();
                     t.settled = v.settled;
+                    set_choices(&mut t.root, &v.stacks);
                 }
                 if t.focused.is_none() {
                     t.focused = t.root.panes().first().map(|n| n.id.clone());
@@ -371,4 +407,89 @@ mod tests {
     fn fresh_ids_are_not_a_per_screen_counter() {
         assert_ne!(Model::default().fresh_id("p"), Model::default().fresh_id("p"));
     }
+
+    // ushineko spec 001: a nested-tab stack (`st`) of panes p and p2 in tab t.
+    fn stacked(active: &str) -> Model {
+        let mut m = model();
+        m.split("p", Axis::Row, "p2", "t2");
+        let root = &mut m.tab_mut("t").unwrap().root;
+        let members = root.children().to_vec();
+        root.kind = Kind::Row { children: vec![Node::new("st", Kind::Stack { children: members, active: Some(active.into()), header: None })] };
+        m
+    }
+
+    fn shown(m: &Model) -> Option<String> {
+        match &m.tab("t").unwrap().root.find("st").unwrap().kind {
+            Kind::Stack { active, .. } => active.clone(),
+            _ => None,
+        }
+    }
+
+    fn show(m: &mut Model, member: &str) {
+        if let Kind::Stack { active, .. } = &mut m.tab_mut("t").unwrap().root.find_mut("st").unwrap().kind {
+            *active = Some(member.into());
+        }
+    }
+
+    fn doc_shown(d: &Document) -> Option<String> {
+        let json = serde_json::to_value(d).unwrap();
+        let stack = &json["spaces"][0]["tabs"][0]["root"]["children"][0];
+        stack["active"].as_str().map(str::to_owned)
+    }
+
+    #[test]
+    fn a_stacks_shown_member_is_private_to_each_window() {
+        let doc = Document::capture(&stacked("p"), None);
+        let mut a = Model::default();
+        doc.replace(&mut a, None);
+        show(&mut a, "p2");
+        assert_eq!(Document::capture(&a, None), doc, "switching here leaves the document as it was");
+
+        let mut b = Model::default();
+        doc.replace(&mut b, None);
+        assert_eq!(shown(&b).as_deref(), Some("p"), "another window shows the document's");
+        View::capture(&a).apply(&mut b);
+        assert_eq!(shown(&b).as_deref(), Some("p2"), "this window's view brings its own back");
+    }
+
+    #[test]
+    fn a_window_keeps_its_choice_when_the_document_changes() {
+        let doc = Document::capture(&stacked("p"), None);
+        let mut a = Model::default();
+        doc.replace(&mut a, None);
+        show(&mut a, "p2");
+        doc.replace(&mut a, None);
+        assert_eq!(shown(&a).as_deref(), Some("p2"));
+    }
+
+    #[test]
+    fn a_stack_made_here_gives_the_document_its_shown_member() {
+        assert_eq!(doc_shown(&Document::capture(&stacked("p2"), None)).as_deref(), Some("p2"));
+    }
+
+    #[test]
+    fn choices_naming_a_gone_member_are_ignored() {
+        let doc = Document::capture(&stacked("p"), None);
+        let mut a = Model::default();
+        doc.replace(&mut a, None);
+        // The document's member closed here: the neighbour that took its place is written.
+        a.tab_mut("t").unwrap().root.remove("p");
+        assert_eq!(doc_shown(&Document::capture(&a, None)).as_deref(), Some("p2"));
+        // A saved choice for a member that's gone leaves the document's.
+        let mut b = Model::default();
+        doc.replace(&mut b, None);
+        let mut view = View::capture(&b);
+        view.tabs.get_mut("t").unwrap().stacks.insert("st".into(), "gone".into());
+        view.apply(&mut b);
+        assert_eq!(shown(&b).as_deref(), Some("p"));
+    }
+
+    #[test]
+    fn an_unknown_shown_member_falls_back_to_the_first() {
+        let mut m = stacked("p2");
+        show(&mut m, "nowhere");
+        let stack = m.tab("t").unwrap().root.find("st").unwrap();
+        assert_eq!(stack.active_child().map(|c| c.id.as_str()), Some("p"));
+    }
 }
+
