@@ -97,6 +97,9 @@ pub struct Model {
     seq: u64,
     /// Where each terminal works now: its repo (worktrees included) and branch.
     pub folder_info: HashMap<String, FolderInfo>,
+    /// Each terminal pane's own text size in this window, as px added to the app's
+    /// (ushineko spec 002), by pane id: window-private, like focus.
+    pub fonts: BTreeMap<String, f32>,
 }
 
 /// Herdr's attention priority: blocked > done > working > idle > nothing.
@@ -643,6 +646,21 @@ impl Model {
         c.focus(pane_id);
         let ctx = c.id.clone();
         self.select_tab(&ctx)
+    }
+
+    /// Adds `step` px to `pane`'s text size offset; an offset back at 0 is removed.
+    /// The offset is kept within what the app's size can reach (6..72 px, with
+    /// `font_size`), so stepping past an end doesn't pile up.
+    pub fn step_font(&mut self, pane: &str, step: f32, app_size: f32) -> f32 {
+        let now = self.fonts.get(pane).copied().unwrap_or(0.0);
+        let next = (now + step).clamp(6.0 - app_size, 72.0 - app_size).round();
+        if next == 0.0 { self.fonts.remove(pane) } else { self.fonts.insert(pane.to_owned(), next) };
+        next
+    }
+
+    /// Back to the app's text size.
+    pub fn reset_font(&mut self, pane: &str) {
+        self.fonts.remove(pane);
     }
 
     /// The address shown in a pane block.
@@ -1466,6 +1484,19 @@ mod tests {
         assert_eq!(root.stack_info("st"), None, "the stack itself is no member");
         m.split("p", Axis::Row, "q", "tq");
         assert_eq!(m.tab("t").unwrap().root.stack_info("q"), None);
+    }
+
+    // ushineko spec 002.
+    #[test]
+    fn a_panes_text_size_steps_within_reach_and_resets() {
+        let mut m = Model::default();
+        assert_eq!(m.step_font("p", 1.0, 15.0), 1.0);
+        assert_eq!(m.step_font("p", -1.0, 15.0), 0.0);
+        assert!(m.fonts.is_empty(), "back at the app's size: no entry");
+        assert_eq!(m.step_font("p", -100.0, 15.0), -9.0, "6 px at most smaller");
+        assert_eq!(m.step_font("p", 200.0, 15.0), 57.0, "72 px at most larger");
+        m.reset_font("p");
+        assert!(m.fonts.is_empty());
     }
 }
 

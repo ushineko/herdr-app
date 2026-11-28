@@ -145,6 +145,9 @@ struct Grid {
     painted: Vec<(Rc<Vec<vt::Cell>>, Vec<RowOp>, Option<usize>)>,
     /// Font size, cell size, cell font, bold weight, loaded fonts and ligature setting used to draw.
     painted_with: (u32, Size<Pixels>, Font, u16, u64, bool),
+    /// Px added to the app's terminal text size for this pane (ushineko spec 002);
+    /// set by the window from its view.
+    font_offset: f32,
 }
 
 pub struct TerminalView {
@@ -343,6 +346,7 @@ impl TerminalView {
                 track: None,
                 painted: Vec::new(),
                 painted_with: (0, Size::default(), font(""), 0, 0, false),
+                font_offset: 0.0,
             })),
             focus: cx.focus_handle(),
             was_focused: false,
@@ -676,6 +680,22 @@ impl TerminalView {
                 g.core.focus(ch, false);
             }
         }
+    }
+
+    /// This pane's text size: the app's with its offset (ushineko spec 002), px at zoom 1.
+    pub fn font_size(&self) -> f32 {
+        font_size_with(self.grid.borrow().font_offset)
+    }
+
+    /// Sets this pane's offset from the app's text size; true when it changed (the
+    /// caller redraws, and the next prepaint re-fits the grid to the new cell).
+    pub fn set_font_offset(&self, offset: f32) -> bool {
+        let mut g = self.grid.borrow_mut();
+        if g.font_offset == offset {
+            return false;
+        }
+        g.font_offset = offset;
+        true
     }
 
     /// Sizes a terminal that isn't on screen as its pane would be (`AppWindow::fit_hidden_tabs`).
@@ -1653,10 +1673,10 @@ fn is_icon(text: &str) -> bool {
 }
 
 /// Keep the configured font’s icon proportions; only fit bundled fallback glyphs.
-fn fallback_icon(text: &str, font: &Font, ts: &gpui::TextSystem) -> Option<IconGlyph> {
+fn fallback_icon(text: &str, font: &Font, fs: f32, ts: &gpui::TextSystem) -> Option<IconGlyph> {
     let c = text.chars().next().filter(|_| is_icon(text))?;
     let id = ts.resolve_font(font);
-    if ts.advance(id, px(crate::settings::font_size()), c).is_ok() {
+    if ts.advance(id, px(fs), c).is_ok() {
         return None;
     }
     icon_glyph(c)
@@ -1884,20 +1904,33 @@ struct CellMetrics {
     strike_thickness: Pixels,
 }
 
-fn cell_metrics(window: &Window) -> CellMetrics {
+/// The app's terminal text size with a pane's offset (ushineko spec 002), in px at zoom 1.
+pub fn font_size_with(offset: f32) -> f32 {
+    (crate::settings::font_size() + offset).clamp(6.0, 72.0)
+}
+
+fn cell_metrics(window: &Window, fs: f32) -> CellMetrics {
     let ts = window.text_system();
     let id = ts.resolve_font(&cell_font(false, false));
-    let (fs, scale) = (crate::settings::font_size(), window.scale_factor());
-    // Asked for on every frame; changes with the font, size, scale, line height or cell width.
-    thread_local!(static LAST: Cell<Option<((FontId, u32, u32, u32, u32), CellMetrics)>> = const { Cell::new(None) });
+    let scale = window.scale_factor();
+    // Asked for on every frame; changes with the font, size, scale, line height or cell
+    // width. Panes may each have their own size: a few are kept, the oldest dropped.
+    type Key = (FontId, u32, u32, u32, u32);
+    thread_local!(static KEPT: RefCell<Vec<(Key, CellMetrics)>> = const { RefCell::new(Vec::new()) });
     let s = crate::settings::get();
     let (line_height, cell_width) = (s.terminal_line_height, s.terminal_cell_width);
     let key = (id, fs.to_bits(), scale.to_bits(), line_height.to_bits(), cell_width.to_bits());
-    if let Some((_, metrics)) = LAST.get().filter(|(last, _)| *last == key) {
+    if let Some(metrics) = KEPT.with(|k| k.borrow().iter().find(|(kept, _)| *kept == key).map(|(_, m)| *m)) {
         return metrics;
     }
     let metrics = font_cell_metrics(ts, id, fs, scale, line_height, cell_width);
-    LAST.set(Some((key, metrics)));
+    KEPT.with(|k| {
+        let mut k = k.borrow_mut();
+        if k.len() >= 8 {
+            k.remove(0);
+        }
+        k.push((key, metrics));
+    });
     metrics
 }
 
@@ -1982,7 +2015,12 @@ fn adjusted_cell_height(height: f32, face_height: f32, face_y: f32, multiplier: 
 }
 
 pub fn cell_size(window: &Window) -> Size<Pixels> {
-    cell_metrics(window).size
+    cell_size_at(window, crate::settings::font_size())
+}
+
+/// The cell at text size `fs` (a pane's own, `font_size_with`).
+pub fn cell_size_at(window: &Window, fs: f32) -> Size<Pixels> {
+    cell_metrics(window, fs).size
 }
 
 /// Ghostty's re-centring of glyphs in their cells (`renderGlyph`), in device
@@ -2014,12 +2052,12 @@ fn paint_cell_text(line: &ShapedLine, origin: Point<Pixels>, metrics: CellMetric
 }
 
 // Force-width shaping moves glyph origins, but does not resize fallback glyphs.
-fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, ts: &gpui::WindowTextSystem) -> Option<Pixels> {
+fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, fs: f32, ts: &gpui::WindowTextSystem) -> Option<Pixels> {
     if c.wide || c.text.is_ascii() {
         return None;
     }
     let first = c.text.chars().next()?;
-    let size = px(crate::settings::font_size());
+    let size = px(fs);
     let primary = ts.resolve_font(font);
     if ts.advance(primary, size, first).is_ok() {
         return None;
@@ -2042,7 +2080,13 @@ enum RowOp {
 /// A row's drawing: its backgrounds, merged into runs of one color, then its
 /// text in runs of one style (wide characters, sprites and icons on their own),
 /// then its underlines and strikethroughs.
+#[cfg(test)]
 fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: &mut Window) -> Vec<RowOp> {
+    row_ops_at(row, cell, cursor, crate::settings::font_size(), window)
+}
+
+/// `row_ops` at text size `fs`.
+fn row_ops_at(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, fs: f32, window: &mut Window) -> Vec<RowOp> {
     crate::bench::count(&crate::bench::ROWS);
     let ligatures = crate::settings::get().font_ligatures;
     let mut ops = Vec::new();
@@ -2075,7 +2119,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             continue;
         }
         let mut text_font = cell_font(c.bold, c.italic);
-        if let Some(icon) = fallback_icon(&c.text, &text_font, window.text_system()) {
+        if let Some(icon) = fallback_icon(&c.text, &text_font, fs, window.text_system()) {
             // Fit missing icons from the bundled font by their outlines:
             // centered, as tall as fits, two cells wide when a space
             // follows (prompts, statuslines, file trees).
@@ -2094,7 +2138,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             ops.push(RowOp::Icon { x: start, offset: point(px(left), px(baseline)), font, glyph: GlyphId(icon.id), size, color });
             continue;
         }
-        let fitted_size = fallback_size(c, &text_font, cell.width, window.text_system());
+        let fitted_size = fallback_size(c, &text_font, cell.width, fs, window.text_system());
         let mut text = if c.text.is_empty() { " ".to_owned() } else { c.text.clone() };
         let mut positions = vec![(0, px(0.0))];
         // Shape the cursor cell separately, so its plain glyph doesn't cover a ligature.
@@ -2110,7 +2154,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                     && d.underline == c.underline
                     && d.strike == c.strike;
                 // Bundled fallback icons are fitted separately from the text run.
-                if !same || cursor == Some(x) || (d.text.is_empty() && d.underline.is_none() && !d.strike) || crate::sprites::is_sprite(&d.text) || fallback_icon(&d.text, &text_font, window.text_system()).is_some() || fallback_size(d, &text_font, cell.width, window.text_system()).is_some() {
+                if !same || cursor == Some(x) || (d.text.is_empty() && d.underline.is_none() && !d.strike) || crate::sprites::is_sprite(&d.text) || fallback_icon(&d.text, &text_font, fs, window.text_system()).is_some() || fallback_size(d, &text_font, cell.width, fs, window.text_system()).is_some() {
                     break;
                 }
                 positions.push((text.len(), cell.width * (x - start) as f32));
@@ -2133,7 +2177,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             strikethrough: None,
         };
         let width = cell.width * if c.wide { 2.0 } else { (x - start) as f32 };
-        let line = window.text_system().shape_line(text.into(), fitted_size.unwrap_or_else(|| px(crate::settings::font_size())), &[run], None)
+        let line = window.text_system().shape_line(text.into(), fitted_size.unwrap_or_else(|| px(fs)), &[run], None)
             .with_cell_positions(&positions, width);
         ops.push(RowOp::Text { x: start, line });
     }
@@ -2191,7 +2235,8 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     crate::bench::count(&crate::bench::GRID);
     let mut g = grid.borrow_mut();
     let cell = g.cell;
-    let metrics = cell_metrics(window);
+    let fs = font_size_with(g.font_offset);
+    let metrics = cell_metrics(window, fs);
     let (pad_x, pad_y) = pad();
     // Rows rarely fill the height exactly: split what's left above and below.
     let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
@@ -2255,7 +2300,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     let ligatures = crate::settings::get().font_ligatures;
     let cursor = frame.cursor_cell.filter(|_| ligatures);
     // The whole cell font and the bold weight, so a weight change redraws kept rows too.
-    let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), crate::settings::get().font_weight_bold, crate::settings::fonts_added(), ligatures);
+    let with = (fs.to_bits(), cell, cell_font(false, false), crate::settings::get().font_weight_bold, crate::settings::fonts_added(), ligatures);
     // When every row changed (output scrolling), nothing is kept: the next
     // frame would find none of them the same.
     let mut painted = std::mem::take(&mut grid.borrow_mut().painted);
@@ -2266,7 +2311,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     for (y, row) in frame.rows.iter().enumerate() {
         let column = cursor.filter(|(_, cy)| *cy as usize == y).map(|(x, _)| x as usize);
         if frame.all || painted.get(y).is_none_or(|(r, _, c)| !Rc::ptr_eq(r, row) || *c != column) {
-            let ops = row_ops(row, cell, column, window);
+            let ops = row_ops_at(row, cell, column, fs, window);
             if y < painted.len() {
                 painted[y] = (row.clone(), ops, column);
             } else {
@@ -2403,7 +2448,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
                         underline: None,
                         strikethrough: None,
                     };
-                    let line = window.text_system().shape_line(c.text.clone().into(), px(crate::settings::font_size()), &[run], None);
+                    let line = window.text_system().shape_line(c.text.clone().into(), px(fs), &[run], None);
                     paint_cell_text(&line, p, metrics, window, cx);
                 }
             }
@@ -2429,7 +2474,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
             underline: None,
             strikethrough: None,
         };
-        let line = window.text_system().shape_line(text.into(), px(crate::settings::font_size()), &[run], None);
+        let line = window.text_system().shape_line(text.into(), px(fs), &[run], None);
         window.paint_quad(fill(snap_box(Bounds::new(p, size(line.width, cell.height))), hsla(frame.bg)));
         paint_cell_text(&line, p, metrics, window, cx);
         let underline = Bounds::new(p + point(px(0.0), metrics.underline), size(line.width, metrics.underline_thickness));
@@ -2548,7 +2593,7 @@ impl Render for TerminalView {
                 g.core.focus(ch, focused);
             }
         }
-        let cell = cell_size(window);
+        let cell = cell_size_at(window, self.font_size());
         let hover = self.grid.borrow().hover;
         let found = hover.filter(|_| link_mods(&window.modifiers())).and_then(|pos| self.link_at(pos));
         let (link, spans) = found.unzip();

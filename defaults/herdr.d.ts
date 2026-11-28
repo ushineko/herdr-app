@@ -68,7 +68,7 @@ export function playSound(sound: string): null;
  * New spaces and tabs take focus by default. Boolean focus: false keeps the shown
  * space, selected tab and keyboard focus; background tabs are appended in creation order.
  * With no space shown, a new space is shown even with focus: false.
- * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?}, pane.zoom {pane?}, pane.rename {pane?, name},
+ * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?}, pane.zoom {pane?}, pane.font {pane?, step | reset} (this window; fork spec 002), pane.rename {pane?, name},
  *   pane.resize {direction, pane?, px?},
  *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target}.
  *   Pane menus get target { pane, terminal }.
@@ -248,6 +248,10 @@ export interface PaneInfo {
    *  that member. null outside a stack. Every member is listed, shown or not;
    *  `pane.show` switches, `pane.stack` adds. A zoomed stack zooms every member. */
   stack: { id: string; index: number; shown: boolean } | null;
+  /** A terminal pane's text size in this window (fork patch, ushineko spec 002):
+   *  the px it draws at (zoom 1) and its offset from the app's `font_size` (0:
+   *  follows it). null for a mod pane. `pane.font {pane?, step | reset}` sets it. */
+  font: { size: number; offset: number } | null;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
 }

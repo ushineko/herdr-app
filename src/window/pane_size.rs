@@ -167,7 +167,9 @@ impl AppWindow {
         let (y, x) = padding(context);
         let size = inset(area, 2.0 * x * zoom, 2.0 * y * zoom);
         let size = pane_size(shown, size, pane, frame, focused, zoom)?;
-        Some(crate::terminal::grid_size(size, crate::terminal::cell_size(window)))
+        // In the pane's own text size (ushineko spec 002).
+        let fs = crate::terminal::font_size_with(self.model.fonts.get(pane).copied().unwrap_or(0.0));
+        Some(crate::terminal::grid_size(size, crate::terminal::cell_size_at(window, fs)))
     }
 
     /// Use the full split layout even if it has never been drawn unzoomed.
@@ -201,6 +203,7 @@ impl AppWindow {
     /// panes would be, so the programs redraw out of sight.
     pub(super) fn fit_hidden_tabs(&mut self, window: &Window, cx: &App) {
         let Some((_, area)) = self.context_area() else { return };
+        // The app's cell: a change of the app's size re-fits them all.
         let cell = crate::terminal::cell_size(window);
         let now = (area, cell);
         match self.hidden_fit {
@@ -218,7 +221,8 @@ impl AppWindow {
                 if let Some(t) = self.terms.get(&pane.id)
                     && let Some((cols, rows)) = self.shown_size(tab, &pane.id, window)
                 {
-                    t.view.read(cx).fit(cols, rows, cell, scale);
+                    let pane_cell = crate::terminal::cell_size_at(window, t.view.read(cx).font_size());
+                    t.view.read(cx).fit(cols, rows, pane_cell, scale);
                 }
             }
         }

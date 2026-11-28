@@ -48,6 +48,10 @@ pub struct View {
     tabs: BTreeMap<String, TabView>,
     recent: Vec<Recent>,
     attention: BTreeMap<String, Seen>,
+    /// Each terminal pane's text size offset in this window, by pane id (ushineko
+    /// spec 002). Left out when empty, so a build without it reads the file as before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fonts: BTreeMap<String, f32>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -190,6 +194,8 @@ impl View {
             spaces: model.spaces.iter().map(|s| (s.id.clone(), s.active.clone())).collect(),
             tabs: model.tabs().map(|t| (t.id.clone(), TabView { focused: t.focused.clone(), before: t.before.clone(), zoomed: t.zoomed.clone(), settled: t.settled, stacks: stack_choices(&t.root) })).collect(),
             attention: model.agents.iter().map(|(a, s)| (a.clone(), Seen { word: s.word.clone(), seen: s.seen })).collect(),
+            // A closed pane's size goes with it.
+            fonts: model.fonts.iter().filter(|(p, _)| model.tab_of(p).is_some()).map(|(p, f)| (p.clone(), *f)).collect(),
         }
     }
 
@@ -218,6 +224,11 @@ impl View {
         if machine.is_none() {
             merged.recent = self.recent.clone();
         }
+        for (pane, offset) in &self.fonts {
+            if pane.split_once('/').map(|(m, _)| m) == machine {
+                merged.fonts.insert(pane.clone(), *offset);
+            }
+        }
         merged.apply(model);
         for (address, seen) in &self.attention {
             if address.split_once('/').map(|(m, _)| m) == machine
@@ -234,6 +245,7 @@ impl View {
         self.spaces.extend(saved.spaces.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
         self.tabs.extend(saved.tabs.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
         self.attention.extend(saved.attention.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
+        self.fonts.extend(saved.fonts.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), *v)));
     }
 
     pub fn apply(&self, model: &mut Model) {
@@ -259,6 +271,7 @@ impl View {
         }
         model.active = self.active.clone().filter(|id| model.space(id).is_some()).or_else(|| model.spaces.first().map(|s| s.id.clone()));
         model.recent = self.recent.clone();
+        model.fonts = self.fonts.iter().filter(|(p, _)| model.tab_of(p).is_some()).map(|(p, f)| (p.clone(), *f)).collect();
         for (a, s) in &self.attention {
             model.agents.entry(a.clone()).or_insert_with(|| Agent { word: s.word.clone(), seen: s.seen, ..Default::default() });
         }
@@ -530,6 +543,44 @@ mod tests {
         view.tabs.get_mut("t").unwrap().zoomed = Some("st".into());
         view.apply(&mut a);
         assert_eq!(a.tab("t").unwrap().zoomed, None);
+    }
+
+    // ushineko spec 002: a pane's own text size is this window's, saved in its view.
+    #[test]
+    fn a_panes_text_size_is_saved_with_the_view_and_dropped_with_the_pane() {
+        let mut a = model();
+        assert_eq!(a.step_font("p", 2.0, 15.0), 2.0);
+        let json = serde_json::to_value(View::capture(&a)).unwrap();
+        assert_eq!(json["fonts"]["p"], 2.0);
+        let mut b = model();
+        serde_json::from_value::<View>(json).unwrap().apply(&mut b);
+        assert_eq!(b.fonts.get("p"), Some(&2.0));
+        // A view for a pane that's gone: nothing restored, nothing written back.
+        let mut gone = View::capture(&a);
+        gone.fonts.insert("closed".into(), 3.0);
+        let mut c = model();
+        gone.apply(&mut c);
+        assert_eq!(c.fonts.get("closed"), None);
+        c.fonts.insert("closed".into(), 3.0);
+        assert!(!View::capture(&c).fonts.contains_key("closed"));
+    }
+
+    #[test]
+    fn no_text_sizes_leave_the_view_as_a_build_without_them_writes_it() {
+        let m = model();
+        let json = serde_json::to_value(View::capture(&m)).unwrap();
+        assert!(json.get("fonts").is_none());
+        let read: View = serde_json::from_str(r#"{"active":null,"spaces":{},"tabs":{},"recent":[],"attention":{}}"#).unwrap();
+        assert!(read.fonts.is_empty());
+    }
+
+    #[test]
+    fn another_machines_text_sizes_wait_for_its_document() {
+        let mut saved = View::default();
+        saved.fonts.insert("m/p".into(), -2.0);
+        let mut now = View::capture(&model());
+        now.preserve_unloaded(&saved, |machine| machine.is_none());
+        assert_eq!(now.fonts.get("m/p"), Some(&-2.0));
     }
 }
 

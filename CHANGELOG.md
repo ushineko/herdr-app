@@ -1,5 +1,13 @@
 # Herdr changelog
 
+## [0.1.18-ushineko.2] - 2026-11-27
+
+A build of the ushineko fork (github.com/ushineko/herdr-app), on top of 0.1.18.
+
+### New
+- **A terminal pane's own text size:** `pane.font` makes one pane's text larger or smaller than the rest, in this window only, and `reset` brings it back. It's kept as a difference from your text size, so changing that moves every pane, and it stays with the pane through restarts and nested-tab switches.
+- For mod authors: `panes()` gives each terminal pane `font: { size, offset }`.
+
 ## [0.1.18-ushineko.1] - 2026-11-27
 
 A build of the ushineko fork (github.com/ushineko/herdr-app), on top of 0.1.18.

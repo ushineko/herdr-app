@@ -284,6 +284,16 @@ Show only this pane of its tab, or all again.
 |---|---|
 | `pane` | no |
 
+## `pane.font`
+
+Size a terminal pane's text (default: the focused one) in this window: step px larger (negative: smaller) than now, or reset: true for the app's size again.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `step` | no |
+| `reset` | no |
+
 ## `pane.rename`
 
 Name a pane (default: the focused one; asks the person when no name; an empty name: unnamed again).

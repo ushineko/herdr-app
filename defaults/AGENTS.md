@@ -654,6 +654,13 @@ The main ones:
   shown member. Split, swap, drag, resize and zoom on a member act on the whole
   stack; focusing a hidden member shows it; closing the shown one shows its
   neighbour; a stack left with one member becomes that pane.
+- A pane's own text size (a fork patch, ushineko spec 002): `pane.font {pane?, step | reset}`
+  makes a terminal pane's text `step` px larger (negative: smaller) than now, or
+  the app's size again with `reset: true`. It's this window's, kept as px added to
+  the app's `font_size` (a change there moves every pane), between 6 and 72 px, and
+  stays with the pane through restarts, nested-tab switches and moves to another
+  tab. `panes()[i].font` is `{size, offset}` (null for a mod pane). A mod pane is
+  refused.
   `pane.focus {terminal}` prefers the first visible layout terminal block showing that
   address, then its model pane. Clicking a terminal block focuses it too.
   While a layout terminal block is focused, implicit split/close/zoom/go/swap and

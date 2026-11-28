@@ -1628,6 +1628,14 @@ impl AppWindow {
                 self.publish_selection(&t.address, window, cx);
             }
         }
+        // Each pane's own text size (ushineko spec 002); a terminal shown in a pane
+        // (its swap slot) takes the pane's.
+        for (id, t) in &self.terms {
+            let offset = self.model.fonts.get(id.strip_suffix(SWAP).unwrap_or(id)).copied().unwrap_or(0.0);
+            if t.view.read(cx).set_font_offset(offset) {
+                t.view.update(cx, |_, cx| cx.notify());
+            }
+        }
 
         // A mod copy lives while its slot is in the layout, hidden or not (an
         // inactive stack child, a hidden column, a pane in another tab), so it
@@ -1960,7 +1968,7 @@ impl AppWindow {
                     let stack = ctx.root.stack_info(&p.id).map(|(id, index, shown)| json!({ "id": id, "index": index, "shown": shown }));
                     // A mod pane: what it shows, no terminal.
                     if let Some(Content::Mod { name, .. }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "stack": stack }));
+                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "stack": stack, "font": null }));
                         continue;
                     }
                     let Some(addr) = p.terminal() else { continue };
@@ -1973,6 +1981,7 @@ impl AppWindow {
                         "cwd": self.cwds.get(addr), "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
                         "status": m.status(addr), "app": a.and_then(|a| a.app.clone()), "program": self.program(addr),
                         "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "stack": stack,
+                        "font": pane_font(m, &p.id),
                     }));
                     let Some(status) = m.status(addr) else { continue };
                     agents.push(json!({
@@ -3398,6 +3407,24 @@ impl AppWindow {
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
                     self.model.toggle_zoom(&pane);
+                }
+            }
+            "pane.font" => {
+                let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else {
+                    return self.fail("no pane to size");
+                };
+                if self.model.tab_of(&pane).is_none() {
+                    return self.fail("no such pane");
+                }
+                if self.model.address_of(&pane).is_none() {
+                    return self.fail("pane.font sizes a terminal's text; this pane has no terminal");
+                }
+                if a.get("reset").and_then(Value::as_bool) == Some(true) {
+                    self.model.reset_font(&pane);
+                } else if let Some(step) = a.get("step").and_then(Value::as_f64) {
+                    self.model.step_font(&pane, step as f32, settings::font_size());
+                } else {
+                    return self.fail("pane.font needs step (px, e.g. 1 or -1) or reset: true");
                 }
             }
             "pane.focus" => {
@@ -5513,10 +5540,17 @@ fn swap_by(args: &Value) -> Result<SwapBy<'_>, String> {
     }
 }
 
+/// A terminal pane's text size for `panes()` (ushineko spec 002): the size it draws
+/// at (px at zoom 1) and its offset from the app's, 0 when it follows the app's.
+fn pane_font(m: &Model, pane: &str) -> Value {
+    let offset = m.fonts.get(pane).copied().unwrap_or(0.0);
+    json!({ "size": crate::terminal::font_size_with(offset), "offset": offset })
+}
+
 fn needs_model_pane(name: &str, args: &Value) -> bool {
     match name {
         "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.show"
-        | "pane.stack" | "pane.move_in_stack" | "pane.unstack" => AppWindow::arg(args, "pane").is_none(),
+        | "pane.font" | "pane.stack" | "pane.move_in_stack" | "pane.unstack" => AppWindow::arg(args, "pane").is_none(),
         "pane.go" => true,
         "terminal.open" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
         "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")) || (AppWindow::arg(args, "place") == Some("stack") && AppWindow::arg(args, "pane").is_none()),
@@ -7356,6 +7390,39 @@ mod tests {
             this.run("pane.zoom", json!({ "pane": "pb" }), window, cx);
             assert_eq!(this.model.focused_pane().as_deref(), Some("pb"));
             assert_eq!((this.veil(Some(0.5), "pa"), this.veil(Some(0.5), "pb")), (None, None), "a zoomed tab isn't veiled");
+        }));
+    }
+
+    #[test]
+    fn a_pane_has_its_own_text_size() {
+        in_own_process("pane_font");
+    }
+
+    /// `pane.font` (ushineko spec 002): one pane's terminal larger, the other as the
+    /// app's; back again with reset; published in `panes()`.
+    #[gpui::test]
+    fn pane_font(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_font") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "main", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            assert!(this.model.split("pa", crate::layout::Axis::Row, "pb", "t2"));
+            this.model.select_tab("a");
+            this.sync(window, cx);
+            let app = crate::settings::font_size();
+            let size = |this: &super::AppWindow, cx: &gpui::App, p: &str| this.terms.get(p).map(|t| t.view.read(cx).font_size());
+            this.run("pane.font", json!({ "pane": "pa", "step": 2 }), window, cx);
+            assert_eq!((size(this, cx, "pa"), size(this, cx, "pb")), (Some(app + 2.0), Some(app)));
+            assert_eq!(super::pane_font(&this.model, "pa"), json!({ "size": app + 2.0, "offset": 2.0 }));
+            assert_eq!(super::pane_font(&this.model, "pb"), json!({ "size": app, "offset": 0.0 }));
+            this.run("pane.font", json!({ "pane": "pa", "reset": true }), window, cx);
+            assert_eq!(size(this, cx, "pa"), Some(app));
+            assert!(this.model.fonts.is_empty());
         }));
     }
 
