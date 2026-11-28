@@ -92,8 +92,15 @@ saved state stays readable by an unmodified build, and an audit comes first.
 
 - R7 `panes()` lists every member. Each member has `stack: { id, index, shown }`;
   panes outside a stack have none. A hidden member has `visible: false`.
-- R8 The pane header is one per stack, told `{ pane, terminal, stack }` where
-  `pane` is the shown member; its props change when the shown member does.
+- R8 The pane header: each member has its own header copy (as every pane
+  does), and only the shown member's is drawn, so a stack shows one header,
+  told `{ pane, terminal }` of the shown member; the header finds its stack
+  and the other members through `panes()` (R7). (Changed in P5 from "one
+  header per stack, told `stack`": the per-member copies already give one
+  drawn header, and the stack is in `panes()`.)
+- R8a A stack is always framed (its header carries the strip), even alone in
+  its tab: the frame rule counts every pane, hidden members included. The
+  move grip, zoom and a restored zoom count drawn places only.
 - R9 `focused()` reports the shown member, as now.
 
 ### Agents and attention
@@ -238,6 +245,12 @@ P3 slot operations on the stack (R6) and give-way (R5); P4 commands
 `terminal.keep {place: "stack"}` (R1-R5); P5 counts, headers and the mod
 API (R7-R9); then the herdr-mods side. Each step with its unit tests, in
 the order the risks above are ranked.
+
+## Progress
+
+- P1 per-window shown member: 4bd8167. P2 focus shows: ac6481c. P3 slot
+  operations and give-way: 3eca9f2. P4 commands: 1a45769. P5 counts and
+  `panes()` stack fields: this commit.
 
 ## Acceptance Criteria
 

@@ -243,6 +243,11 @@ export interface PaneInfo {
   zoomed: boolean;
   /** The app's top-center grip can rearrange this pane. False when zoomed or alone. */
   movable: boolean;
+  /** A nested tab (fork patch, ushineko spec 001): its stack's id, its member's
+   *  position among the stack's members (from 0) and whether this window shows
+   *  that member. null outside a stack. Every member is listed, shown or not;
+   *  `pane.show` switches, `pane.stack` adds. A zoomed stack zooms every member. */
+  stack: { id: string; index: number; shown: boolean } | null;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
 }

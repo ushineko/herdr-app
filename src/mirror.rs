@@ -242,7 +242,7 @@ impl View {
             for t in &mut s.tabs {
                 if let Some(v) = self.tabs.get(&t.id) {
                     t.focused = v.focused.clone().filter(|id| t.root.find(id).is_some());
-                    t.zoomed = v.zoomed.as_ref().filter(|id| t.root.panes().len() >= 2 && t.root.find(id).is_some()).cloned();
+                    t.zoomed = v.zoomed.as_ref().filter(|id| t.root.visible_blocks().len() >= 2 && t.root.find(id).is_some()).cloned();
                     t.before = v.before.iter().filter(|id| t.root.find(id).is_some()).cloned().collect();
                     t.settled = v.settled;
                     set_choices(&mut t.root, &v.stacks);
@@ -519,6 +519,17 @@ mod tests {
         let first = Document::capture(&m, None);
         assert!(m.show_pane("p"));
         assert_eq!(Document::capture(&m, None), first, "switching here stays out of the document");
+    }
+
+    #[test]
+    fn a_tab_holding_only_a_stack_does_not_restore_zoom() {
+        let doc = Document::capture(&stacked("p"), None);
+        let mut a = Model::default();
+        doc.replace(&mut a, None);
+        let mut view = View::capture(&a);
+        view.tabs.get_mut("t").unwrap().zoomed = Some("st".into());
+        view.apply(&mut a);
+        assert_eq!(a.tab("t").unwrap().zoomed, None);
     }
 }
 

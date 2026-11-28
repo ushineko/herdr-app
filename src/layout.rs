@@ -638,6 +638,16 @@ impl Node {
         true
     }
 
+    /// Pane `id` as a nested tab: its stack's id, its member's position (from 0)
+    /// and whether this window shows that member; None outside a stack.
+    pub fn stack_info(&self, id: &str) -> Option<(String, usize, bool)> {
+        let slot = self.slot_of(id);
+        let stack = self.find(&slot).filter(|_| slot != id)?;
+        let index = stack.children().iter().position(|m| m.id == id || m.find(id).is_some())?;
+        let shown = stack.active_child().is_some_and(|m| m.id == stack.children()[index].id);
+        Some((slot, index, shown))
+    }
+
     /// Moves member `id` to position `to` (from 0, clamped) in its nested-tab stack.
     pub fn move_in_stack(&mut self, id: &str, to: usize) -> bool {
         let slot = self.slot_of(id);

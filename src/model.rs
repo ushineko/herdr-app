@@ -1456,5 +1456,16 @@ mod tests {
         assert!(!m.unstack("p", Axis::Row), "p is in no stack now");
         assert_eq!(m.tab("t").unwrap().root.panes().len(), 3);
     }
+
+    #[test]
+    fn a_member_knows_its_stack_place_and_whether_it_is_shown() {
+        let mut m = stacked();
+        let root = &m.tab("t").unwrap().root;
+        assert_eq!(root.stack_info("p"), Some(("st".into(), 0, true)));
+        assert_eq!(root.stack_info("p2"), Some(("st".into(), 1, false)));
+        assert_eq!(root.stack_info("st"), None, "the stack itself is no member");
+        m.split("p", Axis::Row, "q", "tq");
+        assert_eq!(m.tab("t").unwrap().root.stack_info("q"), None);
+    }
 }
 

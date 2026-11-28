@@ -1955,10 +1955,12 @@ impl AppWindow {
             for (ci, ctx) in pr.tabs.iter().enumerate() {
                 for p in ctx.root.panes() {
                     let focused = m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str());
-                    let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
+                    // A nested tab zooms with its stack (ushineko spec 001).
+                    let zoomed = ctx.zoomed.as_deref() == Some(ctx.root.slot_of(&p.id).as_str());
+                    let stack = ctx.root.stack_info(&p.id).map(|(id, index, shown)| json!({ "id": id, "index": index, "shown": shown }));
                     // A mod pane: what it shows, no terminal.
                     if let Some(Content::Mod { name, .. }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "stack": stack }));
                         continue;
                     }
                     let Some(addr) = p.terminal() else { continue };
@@ -1970,7 +1972,7 @@ impl AppWindow {
                         "pane": p.id, "terminal": addr, "tab": ctx.id, "title": title.clone().unwrap_or_default(), "name": p.title,
                         "cwd": self.cwds.get(addr), "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
                         "status": m.status(addr), "app": a.and_then(|a| a.app.clone()), "program": self.program(addr),
-                        "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
+                        "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "stack": stack,
                     }));
                     let Some(status) = m.status(addr) else { continue };
                     agents.push(json!({
