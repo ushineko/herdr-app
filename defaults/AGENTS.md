@@ -640,6 +640,20 @@ The main ones:
   `pane.swap {target}` trades the places of `pane` (default: the focused one) and
   `target`, another pane of the same tab; give `direction` or `target`, not both.
   A swap moves panes, not focus: the focused pane stays focused in its new place.
+- Nested tabs (a fork patch, ushineko spec 001): several panes in one place of
+  a tab, one shown at a time. `pane.stack {pane?, argv? | mod?, props?, folder?, focus?}`
+  adds a new terminal or mod as a nested tab of `pane` (default: the focused one):
+  the pane becomes a stack if it isn't one, and the new member goes after the
+  shown one and is shown and focused unless `focus: false`.
+  `pane.show {pane, focus?}` shows a member in this window and focuses it;
+  `focus: false` only shows it (a keyboard already in that stack follows it).
+  `pane.move_in_stack {pane?, index | by}` reorders members (index from 1; by
+  wraps). `pane.unstack {pane?, direction?}` takes a member out beside its stack
+  ("right" default, or "down"). `terminal.keep {terminal, place: "stack", pane?, focus?}`
+  makes a running terminal without a pane a member. Each window keeps its own
+  shown member. Split, swap, drag, resize and zoom on a member act on the whole
+  stack; focusing a hidden member shows it; closing the shown one shows its
+  neighbour; a stack left with one member becomes that pane.
   `pane.focus {terminal}` prefers the first visible layout terminal block showing that
   address, then its model pane. Clicking a terminal block focuses it too.
   While a layout terminal block is focused, implicit split/close/zoom/go/swap and

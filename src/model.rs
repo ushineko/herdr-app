@@ -368,6 +368,82 @@ impl Model {
         true
     }
 
+    /// Puts `block` into `target`'s nested-tab stack, after its shown member, making
+    /// a stack of `target`'s place if it isn't in one (ushineko spec 001, R1).
+    /// `show`: the new member is shown and focused.
+    pub fn stack_with(&mut self, target: &str, block: Node, show: bool) -> bool {
+        let machine = self.space_of(target).and_then(|s| s.machine.clone());
+        let stack_id = self.fresh_id_on("st", machine.as_deref());
+        let new_pane = block.id.clone();
+        let Some(c) = self.tab_of_mut(target) else { return false };
+        let new_stack = c.root.slot_of(target) == target;
+        if !c.root.stack(target, block, stack_id.clone()) {
+            return false;
+        }
+        if show {
+            c.focus(&new_pane);
+        }
+        // A stack made here: the member it first shows is the document's; switching
+        // in this window afterwards stays out of the document (D4).
+        if new_stack {
+            c.doc_active.insert(stack_id, if show { new_pane } else { target.to_owned() });
+        }
+        true
+    }
+
+    /// Shows a stack's member in this window without moving the keyboard to another
+    /// place: if the keyboard is in that stack, it goes to the member shown now.
+    pub fn show_pane(&mut self, pane: &str) -> bool {
+        let Some(c) = self.tab_of_mut(pane) else { return false };
+        let slot = c.root.slot_of(pane);
+        let focused_here = c.focused.as_deref().is_some_and(|f| c.root.slot_of(f) == slot);
+        c.root.reveal(pane);
+        if focused_here {
+            c.focus(pane);
+        }
+        true
+    }
+
+    /// Moves a stack's member to position `index` (from 0) among its members.
+    pub fn move_in_stack(&mut self, pane: &str, index: usize) -> bool {
+        self.tab_of_mut(pane).is_some_and(|c| c.root.move_in_stack(pane, index))
+    }
+
+    /// A stack's member and its stack's members, in order: (index, members); None outside a stack.
+    pub fn stack_place(&self, pane: &str) -> Option<(usize, Vec<String>)> {
+        let c = self.tab_of(pane)?;
+        let slot = c.root.slot_of(pane);
+        let ids: Vec<String> = c.root.find(&slot).filter(|_| slot != pane)?.children().iter().map(|m| m.id.clone()).collect();
+        let at = ids.iter().position(|m| m == pane || c.root.find(m).is_some_and(|n| n.find(pane).is_some()))?;
+        Some((at, ids))
+    }
+
+    /// Takes a member out of its stack and puts it beside the stack along `axis`
+    /// (ushineko spec 001, R5); the stack gives way if one member is left.
+    pub fn unstack(&mut self, pane: &str, axis: Axis) -> bool {
+        let machine = self.space_of(pane).and_then(|s| s.machine.clone());
+        let container = self.fresh_id_on("s", machine.as_deref());
+        let Some(c) = self.tab_of_mut(pane) else { return false };
+        let slot = c.root.slot_of(pane);
+        if slot == pane {
+            return false;
+        }
+        let Some(member_id) = c.root.find(&slot).and_then(|s| s.children().iter().find(|m| m.id == pane || m.find(pane).is_some())).map(|m| m.id.clone()) else {
+            return false;
+        };
+        let others: Vec<String> = c.root.find(&slot).map(|s| s.children().iter().map(|m| m.id.clone()).filter(|m| *m != member_id).collect()).unwrap_or_default();
+        let Some(mut member) = c.root.remove(&member_id) else { return false };
+        member.size = None;
+        c.root.give_way_stacks();
+        // Beside the stack, or the member it gave way to.
+        let Some(beside) = [slot].into_iter().chain(others).find(|id| c.root.find(id).is_some()) else { return false };
+        if !c.root.split(&beside, axis, member, container) {
+            return false;
+        }
+        c.focus(pane);
+        true
+    }
+
     /// Rearranges existing panes in one tab without changing their terminal addresses.
     /// No edge swaps their places; an edge places the source beside the target.
     pub fn move_pane(&mut self, source: &str, target: &str, edge: Option<crate::layout::Edge>) -> bool {
@@ -1329,6 +1405,56 @@ mod tests {
         root.find_mut("st").unwrap().kind = crate::layout::Kind::Stack { children: vec![], active: None, header: None };
         root.give_way_stacks();
         assert_eq!(root_ids(&m), ["p3"]);
+    }
+
+    #[test]
+    fn a_pane_becomes_a_stack_and_new_members_go_after_the_shown_one() {
+        let mut m = Model::default();
+        m.add_space("s", "work", "/work", Tab::new("t", "task", "p", "t1"));
+        m.split("p", Axis::Row, "q", "tq");
+        assert!(m.stack_with("p", pane("p2", "t2"), true));
+        let root = &m.tab("t").unwrap().root;
+        let stack = root.slot_of("p");
+        assert_ne!(stack, "p");
+        assert_eq!(root.children().iter().map(|n| n.id.clone()).collect::<Vec<_>>(), [stack.clone(), "q".into()], "the stack takes p's place");
+        assert_eq!(m.tab("t").unwrap().focused.as_deref(), Some("p2"));
+        // Another, not shown: after the shown member (p2), and p2 stays shown and focused.
+        assert!(m.stack_with("p2", pane("p3", "t3"), false));
+        assert_eq!(m.stack_place("p3").map(|(_, ids)| ids), Some(vec!["p".into(), "p2".into(), "p3".into()]));
+        assert_eq!(m.tab("t").unwrap().focused.as_deref(), Some("p2"));
+        assert!(m.tab("t").unwrap().drawn("p2"));
+        assert_eq!(m.stack_place("q"), None, "q is in no stack");
+    }
+
+    #[test]
+    fn showing_a_member_without_focus_keeps_the_keyboard_on_its_stack() {
+        let mut m = stacked();
+        m.split("p", Axis::Row, "q", "tq");
+        m.focus_pane("p");
+        assert!(m.show_pane("p2"));
+        assert_eq!(m.tab("t").unwrap().focused.as_deref(), Some("p2"), "the keyboard was in the stack: it follows");
+        m.focus_pane("q");
+        m.show_pane("p");
+        assert_eq!(m.tab("t").unwrap().focused.as_deref(), Some("q"), "the keyboard was elsewhere: it stays");
+        assert!(m.tab("t").unwrap().drawn("p"));
+    }
+
+    #[test]
+    fn members_reorder_and_come_out_beside_their_stack() {
+        let mut m = stacked();
+        m.stack_with("p", pane("p3", "t3"), false);
+        assert_eq!(members(&m), ["p", "p3", "p2"]);
+        assert!(m.move_in_stack("p2", 0));
+        assert_eq!(members(&m), ["p2", "p", "p3"]);
+        assert!(m.unstack("p3", Axis::Row));
+        assert_eq!(root_ids(&m), ["st", "p3"]);
+        assert_eq!(members(&m), ["p2", "p"]);
+        assert_eq!(m.tab("t").unwrap().focused.as_deref(), Some("p3"));
+        // The last but one out: the stack gives way, and the pane goes beside what's left.
+        assert!(m.unstack("p2", Axis::Column));
+        assert!(m.tab("t").unwrap().root.find("st").is_none());
+        assert!(!m.unstack("p", Axis::Row), "p is in no stack now");
+        assert_eq!(m.tab("t").unwrap().root.panes().len(), 3);
     }
 }
 

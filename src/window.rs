@@ -287,7 +287,8 @@ struct Term {
 }
 
 enum TerminalChange {
-    Keep { space: String, tab: String, pane: String, name: String, target: Option<String>, axis: Axis },
+    /// `stack`: a nested tab of `target`, shown or not (ushineko spec 001).
+    Keep { space: String, tab: String, pane: String, name: String, target: Option<String>, axis: Axis, stack: Option<bool> },
     Park,
 }
 
@@ -2797,6 +2798,43 @@ impl AppWindow {
         Ok(json!({ "pane": new, "terminal": addr }))
     }
 
+    /// A new terminal as a nested tab of the target pane (ushineko spec 001, R1).
+    fn stack_terminal(&mut self, pane: Option<String>, argv: Option<Vec<String>>, folder: Option<String>, show: bool, window: &Window) -> Result<Value, String> {
+        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to add a nested tab to")?;
+        let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
+        let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
+        let target_addr = self.model.address_of(&target);
+        let follow = folder.is_none();
+        let cwd = folder.unwrap_or_else(|| target_addr.as_ref().and_then(|a| self.cwds.get(a).cloned()).unwrap_or(fallback));
+        let on = target_addr.and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(&space));
+        let new = self.model.fresh_id_on("p", on.as_deref());
+        // It starts at the stack's size: measured as if it were the shown member.
+        let mut root = self.model.tab(&ctx).expect("target tab").root.clone();
+        root.stack(&target, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
+        root.reveal(&new);
+        let size = self.model.active_tab().filter(|tab| tab.id == ctx)
+            .and_then(|_| self.initial_size(&root, &new, window));
+        let (addr, _) = self.spawn(argv, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
+        self.model.stack_with(&target, crate::model::pane(&new, &addr), show);
+        Ok(json!({ "pane": new, "terminal": addr }))
+    }
+
+    /// A mod as a nested tab of the target pane (a chat beside its agent's terminal).
+    fn stack_mod(&mut self, pane: Option<String>, name: String, props: Value, show: bool) -> Result<Value, String> {
+        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to add a nested tab to")?;
+        if self.model.tab_of(&target).is_none() {
+            return Err(format!("no pane {target:?}"));
+        }
+        if self.view_mod(&name).is_none() {
+            return Err(format!("no mod {name:?} in mods/"));
+        }
+        let machine = self.model.space_of(&target).and_then(|s| s.machine.clone());
+        self.require_document(machine.as_deref())?;
+        let new = self.model.fresh_id_on("p", machine.as_deref());
+        self.model.stack_with(&target, Node::block(new.clone(), Content::Mod { name, props }), show);
+        Ok(json!({ "pane": new }))
+    }
+
     /// A mod as a pane beside the target (a viewer next to the shell).
     fn split_mod(&mut self, pane: Option<String>, axis: Axis, name: String, props: Value) -> Result<Value, String> {
         let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
@@ -2864,20 +2902,26 @@ impl AppWindow {
 
     /// Gives a running terminal without a pane (a sub-agent, say) one in the
     /// shown space and focuses it; already in a pane: focuses that.
-    fn keep_terminal(&mut self, addr: &str, place: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+    fn keep_terminal(&mut self, addr: &str, place: &str, stack_on: Option<String>, show: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         if let Some(p) = self.model.pane_of(addr) {
             self.model.focus_pane(&p);
             return Ok(json!({ "pane": p }));
         }
         if !self.live.contains_key(addr) { return Err(format!("no running terminal {addr:?}")); }
         if self.changing_terminals.contains(addr) { return Err("This terminal already has a pane change in progress.".into()); }
-        let space = self.model.active_space().map(|p| p.id.clone()).ok_or("no space to keep it in")?;
+        // A nested tab (ushineko spec 001, R2) joins its pane's stack, in that pane's space.
+        let stacked = place == "stack";
+        let stack_target = if stacked { Some(stack_on.or_else(|| self.model.focused_pane()).ok_or("no pane to add a nested tab to")?) } else { None };
+        let space = match &stack_target {
+            Some(t) => self.model.space_of(t).map(|p| p.id.clone()).ok_or_else(|| format!("no pane {t:?}"))?,
+            None => self.model.active_space().map(|p| p.id.clone()).ok_or("no space to keep it in")?,
+        };
         let machine = self.machine_of(&space);
         if addr.split_once('/').map(|(m, _)| m) != machine.as_deref() {
             return Err("A terminal's pane must stay on its own machine.".into());
         }
         self.require_document(machine.as_deref())?;
-        let target = matches!(place, "right" | "down").then(|| self.model.focused_pane()).flatten();
+        let target = stack_target.or_else(|| matches!(place, "right" | "down").then(|| self.model.focused_pane()).flatten());
         let ctx = target.as_deref().and_then(|p| self.model.tab_of(p)).map(|t| t.id.clone())
             .unwrap_or_else(|| self.model.fresh_id_on("tb", machine.as_deref()));
         let pane = self.model.fresh_id_on("p", machine.as_deref());
@@ -2887,6 +2931,7 @@ impl AppWindow {
         let reply = json!({"pending":true,"terminal":addr,"pane":pane,"tab":ctx});
         self.start_terminal_change(address, TerminalChange::Keep {
             space, tab: ctx, pane, name, target, axis: if place == "right" { Axis::Row } else { Axis::Column },
+            stack: stacked.then_some(show),
         }, window, cx);
         Ok(reply)
     }
@@ -2940,7 +2985,7 @@ impl AppWindow {
             return;
         }
         match change {
-            TerminalChange::Keep { space, tab, pane, name, target, axis } => {
+            TerminalChange::Keep { space, tab, pane, name, target, axis, stack } => {
                 if !self.live.contains_key(&address) { return; }
                 if self.model.space(&space).is_none() {
                     if let Err(error) = self.park_terminal(&address, window, cx) {
@@ -2952,12 +2997,15 @@ impl AppWindow {
                     let destination = target.filter(|p| self.model.tab_of(p).is_some_and(|t| t.id == tab))
                         .or_else(|| self.model.tab(&tab).and_then(|t| t.root.panes().first().map(|p| p.id.clone())));
                     if let Some(target) = destination {
-                        self.model.split(&target, axis, &pane, &address);
+                        match stack {
+                            Some(show) => { self.model.stack_with(&target, crate::model::pane(&pane, &address), show); }
+                            None => { self.model.split(&target, axis, &pane, &address); }
+                        }
                     } else {
                         self.model.add_tab(&space, Tab::new(&tab, &name, &pane, &address));
                     }
                 }
-                if let Some(pane) = self.model.pane_of(&address) { self.model.focus_pane(&pane); }
+                if stack != Some(false) && let Some(pane) = self.model.pane_of(&address) { self.model.focus_pane(&pane); }
             }
             TerminalChange::Park => {
                 if let Some(pane) = self.model.pane_of(&address) { self.model.remove_pane(&pane); }
@@ -3374,6 +3422,49 @@ impl AppWindow {
                 self.agent = self.model.address_of(&p);
                 self.swapped.remove(&p);
             }
+            // ---- nested tabs (ushineko spec 001)
+            "pane.stack" => {
+                let show = a.get("focus").and_then(Value::as_bool).unwrap_or(true);
+                let r = match Self::owned(a, "mod") {
+                    Some(name) => self.stack_mod(Self::owned(a, "pane"), name, a.get("props").cloned().unwrap_or(Value::Null), show),
+                    None => self.stack_terminal(Self::owned(a, "pane"), Self::argv(a), Self::owned(a, "folder"), show, window),
+                };
+                self.answer(r);
+            }
+            "pane.show" => {
+                let Some(p) = Self::owned(a, "pane").filter(|p| self.model.tab_of(p).is_some()) else { return self.fail("no such pane") };
+                if a.get("focus").and_then(Value::as_bool) == Some(false) {
+                    self.model.show_pane(&p);
+                } else {
+                    self.focused_block = None;
+                    self.model.focus_pane(&p);
+                    self.focused_pane = None;
+                    self.agent = self.model.address_of(&p);
+                    self.swapped.remove(&p);
+                }
+            }
+            "pane.move_in_stack" => {
+                let Some(p) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to move") };
+                let Some((at, ids)) = self.model.stack_place(&p) else { return self.fail(format!("{p:?} isn't a nested tab")) };
+                let n = ids.len() as i64;
+                let to = match (a.get("index").and_then(Value::as_i64), a.get("by").and_then(Value::as_i64)) {
+                    (Some(i), None) if i >= 1 => (i - 1).min(n - 1),
+                    (None, Some(by)) => (at as i64 + by).rem_euclid(n),
+                    _ => return self.fail("pane.move_in_stack takes index (1 = first) or by"),
+                };
+                self.model.move_in_stack(&p, to as usize);
+            }
+            "pane.unstack" => {
+                let axis = match Self::arg(a, "direction") {
+                    None | Some("right") => Axis::Row,
+                    Some("down") => Axis::Column,
+                    other => return self.fail(format!("pane.unstack direction is \"right\" or \"down\", not {other:?}")),
+                };
+                let Some(p) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to take out") };
+                if !self.model.unstack(&p, axis) {
+                    return self.fail(format!("{p:?} isn't a nested tab"));
+                }
+            }
             "pane.go" => {
                 let dir = Self::arg(a, "direction").unwrap_or_default();
                 if !matches!(dir, "left" | "right" | "up" | "down") {
@@ -3425,7 +3516,8 @@ impl AppWindow {
                 self.answer(r);
             }
             "terminal.keep" => {
-                let r = self.keep_terminal(Self::arg(a, "terminal").unwrap_or_default(), Self::arg(a, "place").unwrap_or("tab"), window, cx);
+                let show = a.get("focus").and_then(Value::as_bool).unwrap_or(true);
+                let r = self.keep_terminal(Self::arg(a, "terminal").unwrap_or_default(), Self::arg(a, "place").unwrap_or("tab"), Self::owned(a, "pane"), show, window, cx);
                 self.answer(r);
             }
             "terminal.park" => {
@@ -5421,9 +5513,11 @@ fn swap_by(args: &Value) -> Result<SwapBy<'_>, String> {
 
 fn needs_model_pane(name: &str, args: &Value) -> bool {
     match name {
-        "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.show" => AppWindow::arg(args, "pane").is_none(),
+        "pane.split" | "pane.close" | "pane.zoom" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.show"
+        | "pane.stack" | "pane.move_in_stack" | "pane.unstack" => AppWindow::arg(args, "pane").is_none(),
         "pane.go" => true,
-        "terminal.open" | "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
+        "terminal.open" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")),
+        "terminal.keep" => matches!(AppWindow::arg(args, "place"), Some("right" | "down")) || (AppWindow::arg(args, "place") == Some("stack") && AppWindow::arg(args, "pane").is_none()),
         _ => false,
     }
 }

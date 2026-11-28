@@ -613,6 +613,45 @@ impl Node {
         inner.iter().rev().find(|p| self.find(p).is_some_and(|n| matches!(n.kind, Kind::Stack { .. }))).cloned().unwrap_or_else(|| id.to_owned())
     }
 
+    /// Adds `block` to the nested-tab stack pane `target` belongs to, after the
+    /// member that stack shows; a pane in no stack becomes one, the stack
+    /// (`stack_id`) taking its place and size (ushineko spec 001, R1). The shown
+    /// member doesn't change: `reveal` the new one to show it.
+    pub fn stack(&mut self, target: &str, block: Node, stack_id: String) -> bool {
+        let slot = self.slot_of(target);
+        if slot != target {
+            let Some(stack) = self.find_mut(&slot) else { return false };
+            let Kind::Stack { children, active, .. } = &mut stack.kind else { return false };
+            let at = active.as_deref().and_then(|a| children.iter().position(|c| c.id == a)).map_or(children.len(), |i| i + 1);
+            children.insert(at, block);
+            return true;
+        }
+        if self.id == target {
+            return false;
+        }
+        let Some(node) = self.find_mut(target) else { return false };
+        let mut member = std::mem::replace(node, Node::new(stack_id.clone(), Kind::Row { children: vec![] }));
+        let size = member.size.take();
+        let shown = member.id.clone();
+        *node = Node::new(stack_id, Kind::Stack { children: vec![member, block], active: Some(shown), header: None });
+        node.size = size;
+        true
+    }
+
+    /// Moves member `id` to position `to` (from 0, clamped) in its nested-tab stack.
+    pub fn move_in_stack(&mut self, id: &str, to: usize) -> bool {
+        let slot = self.slot_of(id);
+        if slot == id {
+            return false;
+        }
+        let Some(stack) = self.find_mut(&slot) else { return false };
+        let Kind::Stack { children, .. } = &mut stack.kind else { return false };
+        let Some(from) = children.iter().position(|c| c.id == id || c.find(id).is_some()) else { return false };
+        let member = children.remove(from);
+        children.insert(to.min(children.len()), member);
+        true
+    }
+
     /// Nested-tab stacks in a tab's tree give way (ushineko spec 001, R5): one
     /// left with a single member becomes that member, in the stack's place and
     /// size; an empty one goes. Only for tab trees: a layout's stacks keep their

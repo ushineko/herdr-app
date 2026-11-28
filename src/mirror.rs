@@ -511,5 +511,14 @@ mod tests {
         view.apply(&mut b);
         assert_eq!(b.tab("t").unwrap().focused.as_deref(), Some("p"));
     }
+
+    #[test]
+    fn a_stack_made_here_keeps_its_first_shown_member_in_the_document() {
+        let mut m = model();
+        assert!(m.stack_with("p", crate::model::pane("p2", "t2"), true));
+        let first = Document::capture(&m, None);
+        assert!(m.show_pane("p"));
+        assert_eq!(Document::capture(&m, None), first, "switching here stays out of the document");
+    }
 }
 
