@@ -604,6 +604,39 @@ impl Node {
         changed
     }
 
+    /// The place pane `id` takes in this tree: the nested-tab stack it belongs
+    /// to (the nearest below the root), else itself. Split, swap, move and zoom
+    /// act on it (ushineko spec 001, R6).
+    pub fn slot_of(&self, id: &str) -> String {
+        let Some(path) = self.path_to(id) else { return id.to_owned() };
+        let inner: &[String] = if path.len() > 2 { &path[1..path.len() - 1] } else { &[] };
+        inner.iter().rev().find(|p| self.find(p).is_some_and(|n| matches!(n.kind, Kind::Stack { .. }))).cloned().unwrap_or_else(|| id.to_owned())
+    }
+
+    /// Nested-tab stacks in a tab's tree give way (ushineko spec 001, R5): one
+    /// left with a single member becomes that member, in the stack's place and
+    /// size; an empty one goes. Only for tab trees: a layout's stacks keep their
+    /// children however few (`collapse`).
+    pub fn give_way_stacks(&mut self) {
+        fn give_way(node: &mut Node) {
+            let Some(children) = node.children_mut() else { return };
+            for c in children.iter_mut() {
+                give_way(c);
+            }
+            children.retain(|c| !(matches!(c.kind, Kind::Stack { .. }) && c.children().is_empty()));
+            for c in children.iter_mut() {
+                if matches!(c.kind, Kind::Stack { .. }) && c.children().len() == 1 {
+                    let size = c.size;
+                    let mut only = c.children_mut().expect("a stack has children").remove(0);
+                    only.size = size;
+                    *c = only;
+                }
+            }
+        }
+        give_way(self);
+        collapse(self);
+    }
+
     pub fn parent_of(&self, id: &str) -> Option<&Node> {
         let p = self.path_to(id)?;
         (p.len() >= 2).then(|| self.find(&p[p.len() - 2])).flatten()

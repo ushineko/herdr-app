@@ -137,7 +137,7 @@ impl Tab {
     pub fn focus(&mut self, pane: &str) {
         self.root.reveal(pane);
         if self.zoomed.is_some() {
-            self.zoomed = Some(pane.to_owned());
+            self.zoomed = Some(self.root.slot_of(pane));
         }
         if let Some(old) = self.focused.take().filter(|o| o != pane) {
             self.before.retain(|p| *p != old && p != pane);
@@ -358,7 +358,9 @@ impl Model {
         let container = self.fresh_id_on("s", machine.as_deref());
         let new_pane = block.id.clone();
         let Some(c) = self.tab_of_mut(target) else { return false };
-        if !c.root.split(target, axis, block, container) {
+        // A stack's member splits the stack's place: the new pane goes beside it.
+        let slot = c.root.slot_of(target);
+        if !c.root.split(&slot, axis, block, container) {
             return false;
         }
         c.zoomed = None;
@@ -377,20 +379,27 @@ impl Model {
             return false;
         }
         let mut root = tab.root.clone();
-        if let Some(edge) = edge {
+        // A stack moves as one: its members keep their places in it. Two members of
+        // the same stack swap within it.
+        let (from, to) = (root.slot_of(source), root.slot_of(target));
+        if from == to {
+            if edge.is_some() || !root.swap(source, target) {
+                return false;
+            }
+        } else if let Some(edge) = edge {
             use crate::layout::Edge;
-            let mut pane = root.remove(source).unwrap();
-            pane.size = None;
+            let mut moved = root.remove(&from).unwrap();
+            moved.size = None;
             let axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::Row } else { Axis::Column };
             let machine = self.space_of(source).and_then(|s| s.machine.clone());
             let container = self.fresh_id_on("s", machine.as_deref());
-            if !root.split(target, axis, pane, container) {
+            if !root.split(&to, axis, moved, container) {
                 return false;
             }
             if matches!(edge, Edge::Left | Edge::Top) {
-                root.swap(source, target);
+                root.swap(&from, &to);
             }
-        } else if !root.swap(source, target) {
+        } else if !root.swap(&from, &to) {
             return false;
         }
         let tab = self.tab_of_mut(source).unwrap();
@@ -414,25 +423,51 @@ impl Model {
         if c.root.find(target).is_none() {
             return Err(format!("pane.swap target {target:?} is in another tab"));
         }
-        c.root.swap(pane, target);
+        // Members of one stack swap within it; otherwise their stacks swap places.
+        let (a, b) = (c.root.slot_of(pane), c.root.slot_of(target));
+        if a == b {
+            c.root.swap(pane, target);
+        } else {
+            c.root.swap(&a, &b);
+        }
         Ok(())
     }
 
     /// Removes a pane. Returns what else closed: the tab, and the space if it was its last.
     pub fn remove_pane(&mut self, pane_id: &str) -> (bool, bool) {
         let Some(c) = self.tab_of_mut(pane_id) else { return (false, false) };
+        // A stack's member: the stack shows its neighbour (Node::remove), gives way
+        // with one member left, and the member drawn in its place takes the focus
+        // (ushineko spec 001, R5).
+        let slot = c.root.slot_of(pane_id);
+        let members: Vec<String> =
+            if slot == pane_id { vec![] } else { c.root.find(&slot).map(|s| s.children().iter().map(|m| m.id.clone()).collect()).unwrap_or_default() };
         c.root.remove(pane_id);
+        c.root.give_way_stacks();
         // One pane left is all there is to show: the zoom ends with the split.
-        if c.zoomed.as_deref() == Some(pane_id) || c.root.panes().len() < 2 {
+        if c.zoomed.as_deref().is_some_and(|z| z == pane_id || c.root.find(z).is_none()) || c.root.visible_blocks().len() < 2 {
             c.zoomed = None;
         }
         if !c.root.panes().is_empty() {
             c.before.retain(|p| p != pane_id);
             if c.focused.as_deref() == Some(pane_id) {
-                // Back to the pane focused before it that's still here, else the first.
                 let here: Vec<String> = c.root.panes().iter().map(|n| n.id.clone()).collect();
                 c.before.retain(|p| here.contains(p));
-                c.focused = c.before.pop().or_else(|| here.first().cloned());
+                let in_place = if members.is_empty() {
+                    None
+                } else {
+                    let place = match c.root.find(&slot) {
+                        Some(stack) => stack.active_child(),
+                        None => members.iter().find_map(|m| c.root.find(m)),
+                    };
+                    place.and_then(|n| n.panes().first().map(|p| p.id.clone()))
+                };
+                // Else back to the pane focused before it that's still here, else the first drawn.
+                let next = in_place.or_else(|| c.before.pop()).or_else(|| c.first_drawn());
+                if let Some(n) = &next {
+                    c.root.reveal(n);
+                }
+                c.focused = next;
             }
             return (false, false);
         }
@@ -512,14 +547,16 @@ impl Model {
     /// the pane that has the keyboard. Returns whether the pane is now zoomed.
     pub fn toggle_zoom(&mut self, pane_id: &str) -> bool {
         let Some(c) = self.tab_of_mut(pane_id) else { return false };
-        if c.root.panes().len() < 2 {
+        // Counted as drawn: a stack is one place. A member zooms its stack.
+        if c.root.visible_blocks().len() < 2 {
             return false;
         }
-        if c.zoomed.as_deref() == Some(pane_id) {
+        let slot = c.root.slot_of(pane_id);
+        if c.zoomed.as_deref() == Some(slot.as_str()) {
             c.zoomed = None;
             return false;
         }
-        c.zoomed = Some(pane_id.to_owned());
+        c.zoomed = Some(slot);
         c.focus(pane_id);
         true
     }
@@ -1193,7 +1230,11 @@ mod tests {
     fn focusing_a_pane_inside_a_member_shows_that_member() {
         // An unmodified build splits a member in place: the member is a column.
         let mut m = stacked();
-        m.split("p2", Axis::Column, "p3", "t3");
+        m.tab_mut("t").unwrap().root.find_mut("st").unwrap().kind = crate::layout::Kind::Stack {
+            children: vec![pane("p", "t1"), Node::container("col", Axis::Column, vec![pane("p2", "t2"), pane("p3", "t3")])],
+            active: Some("p".into()),
+            header: None,
+        };
         m.focus_pane("p");
         assert_eq!(drawn_panes(&m), ["p"]);
         m.focus_pane("p3");
@@ -1209,6 +1250,85 @@ mod tests {
         assert_eq!(t.focused_pane().as_deref(), Some("p2"), "the first drawn pane, not the first member");
         assert!(!t.drawn("p") && t.drawn("p2"));
         assert!(!t.root.reveal("p2"), "already shown: nothing changes");
+    }
+
+    fn root_ids(m: &Model) -> Vec<String> {
+        m.tab("t").unwrap().root.children().iter().map(|n| n.id.clone()).collect()
+    }
+
+    fn members(m: &Model) -> Vec<String> {
+        m.tab("t").unwrap().root.find("st").map(|s| s.children().iter().map(|n| n.id.clone()).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn splitting_a_member_puts_the_new_pane_beside_its_stack() {
+        let mut m = stacked();
+        assert!(m.split("p", Axis::Row, "p3", "t3"));
+        assert_eq!(root_ids(&m), ["st", "p3"]);
+        assert_eq!(members(&m), ["p", "p2"]);
+        // A hidden member too: still beside the stack, not inside it.
+        assert!(m.split("p2", Axis::Row, "p4", "t4"));
+        assert_eq!(members(&m), ["p", "p2"]);
+        assert_eq!(root_ids(&m).len(), 3);
+    }
+
+    #[test]
+    fn zooming_a_member_zooms_its_stack() {
+        let mut m = stacked();
+        assert!(!m.toggle_zoom("p"), "a tab holding only a stack has nothing to zoom out of");
+        m.split("p", Axis::Row, "p3", "t3");
+        assert!(m.toggle_zoom("p"));
+        assert_eq!(m.tab("t").unwrap().zoomed.as_deref(), Some("st"));
+        m.focus_pane("p2");
+        assert_eq!(m.tab("t").unwrap().zoomed.as_deref(), Some("st"), "the zoom stays on the stack");
+        assert_eq!(drawn_panes(&m), ["p2", "p3"]);
+        assert!(!m.toggle_zoom("p2"), "zooming it again ends the zoom");
+    }
+
+    #[test]
+    fn swapping_and_moving_take_the_whole_stack() {
+        let mut m = stacked();
+        m.split("p", Axis::Row, "p3", "t3");
+        m.swap_panes("p2", "p3").unwrap();
+        assert_eq!(root_ids(&m), ["p3", "st"], "a member swaps its stack's place");
+        m.swap_panes("p", "p2").unwrap();
+        assert_eq!(members(&m), ["p2", "p"], "members of one stack swap within it");
+        assert!(m.move_pane("p", "p3", Some(crate::layout::Edge::Left)));
+        assert_eq!(root_ids(&m), ["st", "p3"]);
+        assert_eq!(members(&m), ["p2", "p"]);
+        assert!(!m.move_pane("p", "p2", Some(crate::layout::Edge::Right)), "no edge drop within one stack");
+    }
+
+    #[test]
+    fn closing_a_member_shows_and_focuses_its_neighbour_then_the_stack_gives_way() {
+        let mut m = stacked();
+        m.split("p", Axis::Row, "p3", "t3");
+        m.tab_mut("t").unwrap().root.find_mut("st").unwrap().kind = crate::layout::Kind::Stack {
+            children: vec![pane("p", "t1"), pane("p2", "t2"), pane("p5", "t5")],
+            active: Some("p2".into()),
+            header: None,
+        };
+        m.focus_pane("p2");
+        m.focus_pane("p3");
+        m.focus_pane("p2");
+        assert_eq!(m.remove_pane("p2"), (false, false));
+        assert_eq!(members(&m), ["p", "p5"]);
+        assert_eq!(m.tab("t").unwrap().focused.as_deref(), Some("p5"), "the neighbour in its place, not p3 from before");
+        assert_eq!(drawn_panes(&m), ["p5", "p3"]);
+        m.remove_pane("p5");
+        assert!(m.tab("t").unwrap().root.find("st").is_none(), "one member left: the stack gives way");
+        assert_eq!(root_ids(&m), ["p", "p3"]);
+        assert_eq!(m.tab("t").unwrap().focused.as_deref(), Some("p"));
+    }
+
+    #[test]
+    fn an_emptied_stack_leaves_no_blank_place() {
+        let mut m = stacked();
+        m.split("p", Axis::Row, "p3", "t3");
+        let root = &mut m.tab_mut("t").unwrap().root;
+        root.find_mut("st").unwrap().kind = crate::layout::Kind::Stack { children: vec![], active: None, header: None };
+        root.give_way_stacks();
+        assert_eq!(root_ids(&m), ["p3"]);
     }
 }
 

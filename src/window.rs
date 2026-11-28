@@ -2788,7 +2788,8 @@ impl AppWindow {
         let on = target_addr.and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(&space));
         let new = self.model.fresh_id_on("p", on.as_deref());
         let mut root = self.model.tab(&ctx).expect("target tab").root.clone();
-        root.split(&target, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
+        let slot = root.slot_of(&target);
+        root.split(&slot, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
         let size = self.model.active_tab().filter(|tab| tab.id == ctx)
             .and_then(|_| self.initial_size(&root, &new, window));
         let (addr, _) = self.spawn(argv, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
@@ -5398,7 +5399,9 @@ fn swap_with_neighbor(model: &mut Model, from: &str, explicit: bool, neighbor: O
         && let Some(ctx) = model.tab_of(from).map(|c| c.id.clone())
         && let Some(c) = model.tab_mut(&ctx)
     {
-        c.root.swap(from, &to);
+        // A stack's member swaps its stack's place (ushineko spec 001, R6).
+        let (a, b) = (c.root.slot_of(from), c.root.slot_of(&to));
+        c.root.swap(&a, &b);
     }
     Ok(())
 }
