@@ -1,11 +1,18 @@
 # Herdr changelog
 
+## [0.1.18-ushineko.4] - 2026-11-28
+
+A build of the ushineko fork (github.com/ushineko/herdr-app), on top of 0.1.18.
+
+### Fixed
+- **A window started from an agent's terminal no longer goes down with that terminal:** started there (an agent relaunching Herdr), the app opens its window in a fresh copy of itself, outside that terminal, and the first one exits. Before, herdr-core's cleanup of an abandoned terminal could end the app with it. macOS and Linux; on Windows the app was never in a terminal's cleanup.
+
 ## [0.1.18-ushineko.3] - 2026-11-28
 
 A build of the ushineko fork (github.com/ushineko/herdr-app), on top of 0.1.18.
 
 ### Fixed
-- **Started from an agent's terminal, the app no longer speaks as that agent:** it drops the hc terminal identity it inherits (`HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, `HC_SCOPE`, `HC_RUNTIME`). Before, a mod's `hc send` arrived wrapped in an `<hc from="…">` tag as that agent's message, and losing that terminal could take the app with it.
+- **Started from an agent's terminal, the app no longer speaks as that agent:** it drops the hc terminal identity it inherits (`HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, `HC_SCOPE`, `HC_RUNTIME`) before anything else runs, so what it and its mods start doesn't carry it. Before, a mod's `hc send` arrived wrapped in an `<hc from="…">` tag as that agent's message. (This build alone doesn't keep the app out of that terminal's cleanup; 0.1.18-ushineko.4 does.)
 
 ## [0.1.18-ushineko.2] - 2026-11-27
 
