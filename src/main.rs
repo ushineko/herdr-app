@@ -84,6 +84,26 @@ fn attach_console() {
     }
 }
 
+/// What herdr-core gives the programs in its terminals: who they are
+/// (`HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`), the token its cleanup sweeps
+/// them by (`HC_SCOPE`), and the mark of its own processes (`HC_RUNTIME`).
+const HC_TERMINAL_VARS: [&str; 4] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE", "HC_RUNTIME"];
+
+/// The app started from a shell in an hc terminal (an agent relaunching it)
+/// inherits that terminal's identity: every `hc` it and its mods run would
+/// then speak as that terminal (herdr-core tags their sends as the agent's
+/// messages), and a sweep of that terminal would take the app with it. The
+/// app is no terminal's program. `HC_SESSION` and `HC_SOCKET`, which choose
+/// the core, are kept.
+fn forget_hc_terminal() {
+    for name in HC_TERMINAL_VARS {
+        if std::env::var_os(name).is_some() {
+            // main has not started any threads yet.
+            unsafe { std::env::remove_var(name) };
+        }
+    }
+}
+
 fn link_check_path(args: &[String]) -> Option<&std::path::Path> {
     let mut paths = args.iter().filter(|arg| !matches!(arg.as_str(), "--print-spec" | "--watch" | "--dev"));
     let path = paths.next()?;
@@ -91,6 +111,7 @@ fn link_check_path(args: &[String]) -> Option<&std::path::Path> {
 }
 
 fn main() {
+    forget_hc_terminal();
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "macos")]
     macos_check::startup(&args);
