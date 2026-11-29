@@ -1,5 +1,12 @@
 # Herdr changelog
 
+## [0.1.18-ushineko.3] - 2026-11-28
+
+A build of the ushineko fork (github.com/ushineko/herdr-app), on top of 0.1.18.
+
+### Fixed
+- **Started from an agent's terminal, the app no longer speaks as that agent:** it drops the hc terminal identity it inherits (`HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, `HC_SCOPE`, `HC_RUNTIME`). Before, a mod's `hc send` arrived wrapped in an `<hc from="…">` tag as that agent's message, and losing that terminal could take the app with it.
+
 ## [0.1.18-ushineko.2] - 2026-11-27
 
 A build of the ushineko fork (github.com/ushineko/herdr-app), on top of 0.1.18.
