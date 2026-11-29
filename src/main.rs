@@ -92,15 +92,44 @@ const HC_TERMINAL_VARS: [&str; 4] = ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC
 /// The app started from a shell in an hc terminal (an agent relaunching it)
 /// inherits that terminal's identity: every `hc` it and its mods run would
 /// then speak as that terminal (herdr-core tags their sends as the agent's
-/// messages), and a sweep of that terminal would take the app with it. The
-/// app is no terminal's program. `HC_SESSION` and `HC_SOCKET`, which choose
-/// the core, are kept.
-fn forget_hc_terminal() {
+/// messages). The app is no terminal's program. `HC_SESSION` and `HC_SOCKET`,
+/// which choose the core, are kept. True when there was one to forget.
+fn forget_hc_terminal() -> bool {
+    let mut had = false;
     for name in HC_TERMINAL_VARS {
         if std::env::var_os(name).is_some() {
+            had = true;
             // main has not started any threads yet.
             unsafe { std::env::remove_var(name) };
         }
+    }
+    had
+}
+
+/// A window started from an hc terminal must also leave it: herdr-core's sweep
+/// of an abandoned terminal finds processes by the `HC_SCOPE` they started
+/// with (clearing it in-process doesn't change that) and takes their
+/// descendants too. So the window runs in a new copy of the app, started
+/// without those variables in a session of its own, and this one exits: the
+/// copy is no terminal's descendant. Unix only; on Windows a terminal's job
+/// object does the cleanup, and the app isn't in it. If the copy can't start,
+/// the window opens here.
+#[cfg(unix)]
+fn leave_hc_terminal(args: &[String]) {
+    use std::os::unix::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut copy = std::process::Command::new(exe);
+    copy.args(&args[1..]).stdin(std::process::Stdio::null());
+    // SAFETY: setsid is async-signal-safe.
+    unsafe {
+        copy.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    match copy.spawn() {
+        Ok(_) => std::process::exit(0),
+        Err(error) => eprintln!("herdr-app: couldn't leave the hc terminal it started in: {error}"),
     }
 }
 
@@ -111,7 +140,9 @@ fn link_check_path(args: &[String]) -> Option<&std::path::Path> {
 }
 
 fn main() {
-    forget_hc_terminal();
+    let from_hc_terminal = forget_hc_terminal();
+    #[cfg(not(unix))]
+    let _ = from_hc_terminal;
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "macos")]
     macos_check::startup(&args);
@@ -146,6 +177,8 @@ fn main() {
     match args.get(1).map(String::as_str) {
         // Already open on this home: that window comes to the front.
         None if control::raise_running() => return,
+        #[cfg(unix)]
+        None if from_hc_terminal => leave_hc_terminal(&args),
         None => {}
         Some("-h" | "--help" | "help") => return print!("{HELP}"),
         Some("--skill") => return print!("{}", include_str!("SKILL.md")),
