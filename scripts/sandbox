@@ -17,6 +17,7 @@
 #
 # HERDR_APP_SANDBOX=<name> runs a second one side by side. HERDR_APP_BIN runs
 # another herdr-app (an installed copy, to try updates) instead of this build.
+# HERDR_APP_SANDBOX_USER_HOME gives the window a separate OS home.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -68,9 +69,10 @@ stop_window() {
 }
 
 start_window() {
-  (cd "$here/.." && cargo build)
+  (cd "$here/.." && cargo build --locked)
   start_display
   mkdir -p "$HERDR_APP_HOME" "$root/bin"
+  if [[ -n ${HERDR_APP_SANDBOX_USER_HOME:-} ]]; then mkdir -p "$HERDR_APP_SANDBOX_USER_HOME"; fi
   # Opening a link would reach the real browser: log it instead (`scripts/sandbox opened`).
   for opener in xdg-open open; do
     printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>%q\n' "$root/opened" >"$root/bin/$opener"
@@ -78,7 +80,7 @@ start_window() {
   done
   # Without the hc terminal it may be run from (an agent's shell): started with
   # those, the app opens its window in a copy and exits, and $root/pid is lost.
-  PATH=$root/bin:$PATH WAYLAND_DISPLAY= setsid env -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE -u HC_RUNTIME \
+  HOME=${HERDR_APP_SANDBOX_USER_HOME:-$HOME} PATH=$root/bin:$PATH WAYLAND_DISPLAY= setsid env -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE -u HC_RUNTIME \
     "$bin" >"$root/app.log" 2>&1 </dev/null &
   echo $! >"$root/pid"
   for _ in $(seq 100); do

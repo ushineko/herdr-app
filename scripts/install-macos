@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # HERDR_APP_PREBUILT=<binary>: install that build (a CI artifact) instead of building here.
 bin=${HERDR_APP_PREBUILT:-target/release/herdr-app}
-[[ -n ${HERDR_APP_PREBUILT:-} ]] || cargo build --release
+[[ -n ${HERDR_APP_PREBUILT:-} ]] || cargo build --release --locked
 
 app="$HOME/Applications/Herdr.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$HOME/.local/bin"
