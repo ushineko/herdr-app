@@ -112,7 +112,7 @@ title-bar double clicks. The app never calls any of it.
   fullscreen, on the same display, and leaving it gives the old bounds.
 - [x] AC5 Mac with an external display: simple fullscreen on the external
   one; change its resolution, then unplug it: the window refits (R7).
-- [ ] AC6 Mods: `window()` shows `fullscreen: true, simple_fullscreen: true`;
+- [x] AC6 Mods: `window()` shows `fullscreen: true, simple_fullscreen: true`;
   herdr-mods' layout drops its button padding in simple fullscreen;
   `toggle_simple_fullscreen()` from a mod works.
 - [ ] AC7 Linux (sandbox) and Windows (win-vm): `window.simple_fullscreen`
@@ -143,6 +143,16 @@ title-bar double clicks. The app never calls any of it.
   built-in became main, then back): the window followed to the built-in and
   filled it (3456x2234 px), then filled the external again (4608x2592 px)
   (AC5).
+- 2026-12-05: AC6 on macOS with a probe mod in a throwaway window: `window()`
+  gave `fullscreen: true, simple_fullscreen: true` in simple fullscreen and
+  `fullscreen: true, simple_fullscreen: false` in native; the gpui-kit pair
+  agreed; `window.toggle_simple_fullscreen()` from the mod's timer entered it;
+  herdr-mods' terminals-dock layout put its spaces bar at the left edge in
+  simple fullscreen and about 60 px in when windowed. `just check` on Linux:
+  248 bun tests and 3366 cargo tests passed, after the kitchen-sink fixture
+  (upstream's API coverage guard) was given the new pair. AC7 Linux sandbox:
+  both commands gave a 1400x900 window with `_NET_WM_STATE_FULLSCREEN` on the
+  1400x900 display, and back to 1280x820.
 
 ## Out of scope
 
