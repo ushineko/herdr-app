@@ -6978,6 +6978,7 @@ globalThis.__gpui = (() => {
     appearance: () => __window_appearance(),
     is_window_active: () => __window_is_active(),
     is_fullscreen: () => __window_is_fullscreen(),
+    is_simple_fullscreen: () => __window_is_simple_fullscreen(),
     is_maximized: () => __window_is_maximized(),
 
     // What the window can be told. Refused from `render` for the reason
@@ -6996,6 +6997,7 @@ globalThis.__gpui = (() => {
     minimize_window: () => __window_minimize(),
     zoom_window: () => __window_zoom(),
     toggle_fullscreen: () => __window_toggle_fullscreen(),
+    toggle_simple_fullscreen: () => __window_toggle_simple_fullscreen(),
   };
 
   globalThis.localStorage = globalThis.window.localStorage;

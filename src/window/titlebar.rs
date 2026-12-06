@@ -92,7 +92,9 @@ impl AppWindow {
             "titlebar": if self.titlebar() == Titlebar::Layout { "none" } else { "system" },
             "buttons": buttons,
             "maximized": window.is_maximized(),
-            "fullscreen": window.is_fullscreen(),
+            // Either fullscreen: no title bar, no window buttons (spec 003, D4).
+            "fullscreen": window.is_fullscreen() || window.is_simple_fullscreen(),
+            "simple_fullscreen": window.is_simple_fullscreen(),
             "active": self.window_active,
             "visible": window.is_visible(),
         })
@@ -141,8 +143,8 @@ impl AppWindow {
     pub(super) fn window_frame(&self, tree: AnyElement, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         #[cfg(target_os = "macos")]
         {
-            let _ = window;
-            if self.titlebar() == Titlebar::System {
+            // Simple fullscreen is borderless: no window buttons to make room for (spec 003, R4).
+            if self.titlebar() == Titlebar::System && !window.is_simple_fullscreen() {
                 let strip = self.window_drag(div().flex_none().h(px(MAC_STRIP)).w_full(), cx);
                 return div().size_full().flex().flex_col().child(strip).child(div().flex_1().min_h_0().flex().child(tree)).into_any_element();
             }
@@ -219,6 +221,27 @@ impl AppWindow {
             "window.maximize" => win::toggle_maximize(window),
             #[cfg(not(windows))]
             "window.maximize" => window.zoom_window(),
+            // Native and simple fullscreen exclude each other (ushineko spec 003, R2):
+            // leaving simple is immediate; leaving native ends in AppKit's own time,
+            // so simple is entered from the bounds observer once it has.
+            "window.fullscreen" => {
+                if window.is_simple_fullscreen() {
+                    window.toggle_simple_fullscreen();
+                }
+                window.toggle_fullscreen();
+            }
+            #[cfg(target_os = "macos")]
+            "window.simple_fullscreen" => {
+                if window.is_fullscreen() {
+                    self.simple_after_native = true;
+                    window.toggle_fullscreen();
+                } else {
+                    window.toggle_simple_fullscreen();
+                }
+            }
+            // Elsewhere there is no Space to avoid: the platform's fullscreen (spec 003, D3).
+            #[cfg(not(target_os = "macos"))]
+            "window.simple_fullscreen" => window.toggle_fullscreen(),
             _ => {}
         }
     }

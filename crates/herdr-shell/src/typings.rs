@@ -2385,6 +2385,9 @@ const WINDOW: &str = r#"
     is_window_active(): boolean;
     /** `Window::is_fullscreen`. */
     is_fullscreen(): boolean;
+    /** `Window::is_simple_fullscreen`: filling its screen without the platform's
+     *  fullscreen (macOS; always false elsewhere). */
+    is_simple_fullscreen(): boolean;
     /** `Window::is_maximized`. */
     is_maximized(): boolean;
 
@@ -2430,6 +2433,10 @@ const WINDOW: &str = r#"
     zoom_window(): void;
     /** `Window::toggle_fullscreen`. */
     toggle_fullscreen(): void;
+    /** `Window::toggle_simple_fullscreen`: fill the screen where the window is,
+     *  without a Space of its own (macOS; does nothing elsewhere, and nothing in
+     *  native fullscreen). */
+    toggle_simple_fullscreen(): void;
   }
 
 "#;

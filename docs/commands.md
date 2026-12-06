@@ -705,4 +705,16 @@ Maximize the window, or back.
 
 No arguments.
 
+## `window.fullscreen`
+
+Full screen, or back (macOS: in its own Space).
+
+No arguments.
+
+## `window.simple_fullscreen`
+
+Fill the screen where the window is, or back (macOS: no Space, the menu bar and Dock auto-hide; elsewhere the usual full screen).
+
+No arguments.
+
 [Back to Herdr](../README.md)

@@ -349,7 +349,11 @@ export function window(): {
   titlebar: "system" | "none";
   buttons: boolean;
   maximized: boolean;
+  /** True in either fullscreen: no title bar or window buttons to make room for. */
   fullscreen: boolean;
+  /** Fork patch (ushineko spec 003): filling its screen without a Space of its own
+   *  (`window.simple_fullscreen`, macOS); false in native fullscreen and elsewhere. */
+  simple_fullscreen: boolean;
   active: boolean;
   visible: boolean;
 } | null;

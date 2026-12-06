@@ -8002,16 +8002,16 @@ export default class Surface extends View {
     // because zooming a test window is not a breadth check.
     for (const name of [
       "rem_size", "line_height", "viewport_size", "bounds", "mouse_position",
-      "appearance", "is_window_active", "is_fullscreen", "is_maximized",
+      "appearance", "is_window_active", "is_fullscreen", "is_simple_fullscreen", "is_maximized",
       "set_rem_size", "refresh", "focus_next", "focus_prev",
       "activate_window", "minimize_window", "zoom_window", "toggle_fullscreen",
-      "dispatch_action",
+      "toggle_simple_fullscreen", "dispatch_action",
     ]) {
       if (typeof window[name] !== "function") this.missing.push(`window.${name}`);
     }
     for (const read of [
       "rem_size", "line_height", "viewport_size", "bounds", "mouse_position",
-      "appearance", "is_window_active", "is_fullscreen", "is_maximized",
+      "appearance", "is_window_active", "is_fullscreen", "is_simple_fullscreen", "is_maximized",
     ]) {
       if (window[read]() === undefined) this.missing.push(`window.${read}() answered nothing`);
     }

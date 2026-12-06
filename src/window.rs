@@ -541,6 +541,9 @@ pub struct AppWindow {
     pointer: Point<Pixels>,
     /// Where a press on a `window_drag` node started, until it moves the window.
     drag_from: Option<Point<Pixels>>,
+    /// `window.simple_fullscreen` asked while in native fullscreen (macOS): entered
+    /// once AppKit has left native fullscreen (ushineko spec 003, R2).
+    simple_after_native: bool,
     titlebar_applied: Option<(crate::layout::Titlebar, Option<[f32; 2]>)>,
     blur_applied: bool,
     focused_pane: Option<String>,
@@ -663,6 +666,7 @@ impl AppWindow {
             initial_view: std::fs::read_to_string(file("view.json")).ok().and_then(|s| serde_json::from_str(&s).ok()),
             pointer: Point::default(),
             drag_from: None,
+            simple_after_native: false,
             titlebar_applied: None,
             // Windows open opaque: leave the platform alone until a layout asks for blur.
             blur_applied: false,
@@ -689,7 +693,15 @@ impl AppWindow {
             _visibility: None,
         };
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
+        // Closed in simple fullscreen: back in it, once the window has drawn (spec 003, R6).
+        if crate::place::simple_at_start() {
+            window.on_next_frame(|window, _| window.toggle_simple_fullscreen());
+        }
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
+            if this.simple_after_native && !window.is_fullscreen() {
+                this.simple_after_native = false;
+                window.toggle_simple_fullscreen();
+            }
             if let Some(t) = crate::place::changed(window, cx) {
                 this.place_write = Some(t);
             }
@@ -4166,7 +4178,9 @@ impl AppWindow {
                 }
                 cx.quit();
             }
-            "window.close" | "window.minimize" | "window.maximize" => return self.window_command(name, window, cx),
+            "window.close" | "window.minimize" | "window.maximize" | "window.fullscreen" | "window.simple_fullscreen" => {
+                return self.window_command(name, window, cx);
+            }
             // Hiding apps is macOS's (bound natively there).
             "app.hide" | "app.hide_others" | "app.show_all" => return,
             other => {

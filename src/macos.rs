@@ -112,6 +112,9 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             command("Zoom In", "app.zoom_in"),
             command("Zoom Out", "app.zoom_out"),
             MenuItem::separator(),
+            command("Full Screen", "window.fullscreen"),
+            command("Simple Full Screen", "window.simple_fullscreen"),
+            MenuItem::separator(),
             command("Command Palette…", "app.palette"),
         ]),
         Menu::new("Window").items([

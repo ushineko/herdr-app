@@ -30,6 +30,10 @@ pub struct Place {
     bounds: [f32; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     display: Option<String>,
+    /// In simple fullscreen (macOS; ushineko spec 003), with `state` windowed and
+    /// `bounds` the window's from before. A build without it reads the file as windowed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    simple: bool,
 }
 
 thread_local! {
@@ -73,6 +77,12 @@ pub fn initial(cx: &App) -> (WindowBounds, Option<DisplayId>) {
     (wb, display.map(|d| d.id()))
 }
 
+/// Whether the window was closed in simple fullscreen: it opens windowed at the
+/// bounds from before, then enters it again (window.rs).
+pub fn simple_at_start() -> bool {
+    cfg!(target_os = "macos") && NOW.with(|n| n.borrow().as_ref().is_some_and(|p| p.simple))
+}
+
 /// Notes where the window is now; the place to write if it changed.
 fn note(window: &Window, cx: &App) -> Option<Place> {
     let (state, b): (State, Bounds<Pixels>) = match window.inner_window_bounds() {
@@ -88,7 +98,8 @@ fn note(window: &Window, cx: &App) -> Option<Place> {
             (State::Windowed, _) | (_, None) => [f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)],
             (_, Some(prev)) => prev.bounds,
         };
-        let place = Place { state, bounds, display };
+        // GPUI reports simple fullscreen as windowed at the bounds from before it.
+        let place = Place { state, bounds, display, simple: window.is_simple_fullscreen() };
         if n.as_ref() == Some(&place) || b.size.width <= px(0.0) {
             return None;
         }
@@ -119,5 +130,29 @@ pub fn save(window: &Window, cx: &App) {
     note(window, cx);
     if let Some(p) = NOW.with(|n| n.borrow().clone()) {
         write(&p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simple_fullscreen_round_trips_and_is_left_out_when_off() {
+        let on = Place { state: State::Windowed, bounds: [10.0, 20.0, 800.0, 600.0], display: None, simple: true };
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(text.contains("\"simple\":true"));
+        assert_eq!(serde_json::from_str::<Place>(&text).unwrap(), on);
+        let off = Place { simple: false, ..on };
+        assert!(!serde_json::to_string(&off).unwrap().contains("simple"));
+    }
+
+    #[test]
+    fn a_file_without_simple_reads_as_windowed_and_unknown_keys_are_ignored() {
+        let old: Place = serde_json::from_str(r#"{"state":"windowed","bounds":[1,2,3,4]}"#).unwrap();
+        assert!(!old.simple);
+        // How a build without `simple` reads a newer file: the key is ignored.
+        let newer: Place = serde_json::from_str(r#"{"state":"windowed","bounds":[1,2,3,4],"simple":true,"later":1}"#).unwrap();
+        assert_eq!(newer.state, State::Windowed);
     }
 }

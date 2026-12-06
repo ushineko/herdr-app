@@ -70,6 +70,12 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
         }),
     )?;
     globals.set(
+        "__window_is_simple_fullscreen",
+        Func::from(|ctx: Ctx<'_>| -> JsResult<bool> {
+            read(&ctx, "window.is_simple_fullscreen()", Window::is_simple_fullscreen)
+        }),
+    )?;
+    globals.set(
         "__window_is_maximized",
         Func::from(|ctx: Ctx<'_>| -> JsResult<bool> {
             read(&ctx, "window.is_maximized()", Window::is_maximized)
@@ -138,6 +144,14 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
         Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
             write(&ctx, "window.toggle_fullscreen()", |window, _| {
                 window.toggle_fullscreen()
+            })
+        }),
+    )?;
+    globals.set(
+        "__window_toggle_simple_fullscreen",
+        Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
+            write(&ctx, "window.toggle_simple_fullscreen()", |window, _| {
+                window.toggle_simple_fullscreen()
             })
         }),
     )?;

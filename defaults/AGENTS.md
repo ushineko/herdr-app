@@ -319,7 +319,8 @@ Properties any node can have:
 - Root only: `"titlebar": "none"` hides the system title bar so the layout
   draws its own (a bar mod in a `window_drag` block). macOS keeps its window
   buttons over the layout at `"traffic_lights": [x, y]` (px); leave them
-  room. Where the system draws no buttons (`window().buttons`, Linux and
+  room, except in fullscreen (`window().fullscreen`, true in simple fullscreen
+  too), where there are none. Where the system draws no buttons (`window().buttons`, Linux and
   Windows), the bar draws them with `window.minimize`, `window.maximize`, `window.close`.
   Windows' shipped tab bar and system strip use vector window icons, with a
   restore icon when maximized, rather than font glyphs.
@@ -931,7 +932,7 @@ The main ones:
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
   Other unreachable machines don't offer this.
-- Window: `window.minimize`, `window.maximize` (or back), `window.close`.
+- Window: `window.minimize`, `window.maximize` (or back), `window.fullscreen` and `window.simple_fullscreen` (or back; simple fills the screen where the window is, without a macOS Space; `window().simple_fullscreen` says which), `window.close`.
 - macOS: `app.quit`, `app.hide`, `app.hide_others`, `app.show_all`.
 
 When the user runs a command without a required name (a key, a click), Herdr

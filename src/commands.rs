@@ -118,6 +118,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("window.close", &[], "Close the window (on Linux, quits)."),
     cmd("window.minimize", &[], "Minimize the window."),
     cmd("window.maximize", &[], "Maximize the window, or back."),
+    cmd("window.fullscreen", &[], "Full screen, or back (macOS: in its own Space)."),
+    cmd("window.simple_fullscreen", &[], "Fill the screen where the window is, or back (macOS: no Space, the menu bar and Dock auto-hide; elsewhere the usual full screen)."),
 ];
 
 pub fn find(name: &str) -> Option<&'static Command> {

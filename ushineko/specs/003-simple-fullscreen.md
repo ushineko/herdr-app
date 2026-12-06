@@ -37,7 +37,7 @@ responder, and reference-counts the app's presentation options
 GPUI reports the window as `Windowed(saved bounds)` and blocks window drags and
 title-bar double clicks. The app never calls any of it.
 
-## Decisions (proposed 2026-12-05; operator to confirm)
+## Decisions (operator, 2026-12-05)
 
 - **D1. Two commands.** `window.fullscreen` toggles native fullscreen (filling
   today's gap) and `window.simple_fullscreen` toggles simple fullscreen. No
@@ -45,9 +45,9 @@ title-bar double clicks. The app never calls any of it.
   to bind, document and propose upstream.
 - **D2. Menu and key on macOS.** View › "Enter Full Screen" runs
   `window.fullscreen` (ctrl-cmd-f, the macOS convention) and View › "Simple
-  Full Screen" runs `window.simple_fullscreen` (no default key; bound in the
-  operator's keys.json). If the operator wants ctrl-cmd-f to be simple
-  fullscreen, that's their keys.json, not the default.
+  Full Screen" runs `window.simple_fullscreen` (no default key). The operator
+  binds it to cmd-enter in their own keys.json (`"cmd-enter":
+  "window.simple_fullscreen"`): a personal preference, not a default.
 - **D3. Other platforms.** `window.simple_fullscreen` is the platform's
   fullscreen there (`window.toggle_fullscreen()`): a Linux compositor's and
   GPUI's Windows fullscreen have no separate Space to avoid. Cross-platform by
@@ -98,7 +98,7 @@ title-bar double clicks. The app never calls any of it.
 
 ## Acceptance criteria
 
-- [ ] AC1 Unit tests: the command list and docs (`tests/commands.rs`); the
+- [x] AC1 Unit tests: the command list and docs (`tests/commands.rs`); the
   place file round-trips the simple state, and an unknown state reads as
   windowed.
 - [ ] AC2 Mac, real window (`herdr-app shot`, read back): simple fullscreen
@@ -108,7 +108,7 @@ title-bar double clicks. The app never calls any of it.
   dragging.
 - [ ] AC3 Mac: native ↔ simple in both directions per R2; the green button
   still gives native fullscreen.
-- [ ] AC4 Mac: quit in simple fullscreen and reopen: back in simple
+- [x] AC4 Mac: quit in simple fullscreen and reopen: back in simple
   fullscreen, on the same display, and leaving it gives the old bounds.
 - [ ] AC5 Mac with an external display: simple fullscreen on the external
   one; change its resolution, then unplug it: the window refits (R7).
@@ -118,6 +118,21 @@ title-bar double clicks. The app never calls any of it.
 - [ ] AC7 Linux (sandbox) and Windows (win-vm): `window.simple_fullscreen`
   gives the platform's fullscreen and back; `window.fullscreen` likewise.
 - [ ] AC8 `just check` passes; `cargo clippy` clean for changed code.
+
+## Progress
+
+- 2026-12-05: R1-R6 implemented; R7 (refit on a screen change) not yet; R8
+  needs no patch if the traffic lights come back (GPUI's `windowDidResize`
+  calls `move_traffic_light` after the exit `setFrame:`), to be seen.
+  `cargo test` 738 passed (place round-trip tests added). Mac, a throwaway
+  window (own app home and core): simple fullscreen filled the 2304x1296
+  screen (shot 4608x2592) with the layout at the top edge and its button room
+  dropped; leaving restored 1280x820; native -> simple and simple -> native
+  both ended in the asked mode (window.json `fullscreen` / `simple: true`);
+  quit in simple fullscreen and reopened: back in it on the same display,
+  leaving gave the old bounds (AC4). Not yet seen: the menu bar on hover,
+  another window floating over it, Cmd-Tab, the traffic lights after leaving
+  (screen capture isn't permitted from the agent's terminal), the green button.
 
 ## Out of scope
 
