@@ -1,5 +1,14 @@
 # Herdr changelog
 
+## [0.1.20-ushineko.2] - 2026-12-05
+
+A build of the ushineko fork (github.com/ushineko/herdr-app), on top of 0.1.20.
+
+### New
+- **Simple full screen on macOS:** `window.simple_fullscreen` (View › Simple Full Screen) fills the screen where the window is, at once, without a Space of its own; the menu bar and Dock hide until you reach for them, and other windows can sit over it. It follows a display change and comes back after a restart. On Linux and Windows it is the usual full screen.
+- `window.fullscreen` (View › Full Screen, ctrl-cmd-f on macOS) is the native full screen, now a command too.
+- For mod authors: `window()` gives `simple_fullscreen`, and `fullscreen` is true in both; gpui-kit's window has `toggle_simple_fullscreen()` and `is_simple_fullscreen()`.
+
 ## [0.1.20-ushineko.1] - 2026-12-05
 
 A build of the ushineko fork (github.com/ushineko/herdr-app), on top of 0.1.20.

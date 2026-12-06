@@ -6,7 +6,7 @@
 > 002. If it proves itself, it is proposed upstream: an issue on
 > herdrdev/herdr-app first.
 
-## Status: INCOMPLETE
+## Status: COMPLETE
 
 ## Context
 
@@ -115,9 +115,9 @@ title-bar double clicks. The app never calls any of it.
 - [x] AC6 Mods: `window()` shows `fullscreen: true, simple_fullscreen: true`;
   herdr-mods' layout drops its button padding in simple fullscreen;
   `toggle_simple_fullscreen()` from a mod works.
-- [ ] AC7 Linux (sandbox) and Windows (win-vm): `window.simple_fullscreen`
+- [x] AC7 Linux (sandbox) and Windows (win-vm): `window.simple_fullscreen`
   gives the platform's fullscreen and back; `window.fullscreen` likewise.
-- [ ] AC8 `just check` passes; `cargo clippy` clean for changed code.
+- [x] AC8 `just check` passes; `cargo clippy` clean for changed code.
 
 ## Progress
 
@@ -153,6 +153,11 @@ title-bar double clicks. The app never calls any of it.
   (upstream's API coverage guard) was given the new pair. AC7 Linux sandbox:
   both commands gave a 1400x900 window with `_NET_WM_STATE_FULLSCREEN` on the
   1400x900 display, and back to 1280x820.
+- 2026-12-05: AC7 Windows (win-vm), the CI build of 18cfb58 from a temp
+  folder with its own app home and core, in the desktop session: both
+  commands filled the 2560x1440 (150%) screen (shot 3840x2160) and went back to
+  1920x1230. AC8: `just check` passed (above); clippy reports nothing on the
+  changed lines (its warnings are on lines this spec didn't touch).
 
 ## Out of scope
 
