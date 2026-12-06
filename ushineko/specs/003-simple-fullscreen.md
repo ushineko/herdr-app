@@ -101,12 +101,12 @@ title-bar double clicks. The app never calls any of it.
 - [x] AC1 Unit tests: the command list and docs (`tests/commands.rs`); the
   place file round-trips the simple state, and an unknown state reads as
   windowed.
-- [ ] AC2 Mac, real window (`herdr-app shot`, read back): simple fullscreen
+- [x] AC2 Mac, real window (`herdr-app shot`, read back): simple fullscreen
   fills the screen with no title bar or strip, instant; the menu bar shows on
   hover at the top edge; another app's window floats over it; Cmd-Tab away and
   back keeps it; leaving it restores the size, position, traffic lights and
   dragging.
-- [ ] AC3 Mac: native ↔ simple in both directions per R2; the green button
+- [x] AC3 Mac: native ↔ simple in both directions per R2; the green button
   still gives native fullscreen.
 - [x] AC4 Mac: quit in simple fullscreen and reopen: back in simple
   fullscreen, on the same display, and leaving it gives the old bounds.
