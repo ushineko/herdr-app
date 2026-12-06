@@ -578,6 +578,9 @@ pub struct AppWindow {
     place_write: Option<Task<()>>,
     /// Tells mods when the window stops or starts being shown (`window().visible`).
     _visibility: Option<Subscription>,
+    /// The window's display changing, and displays coming, going or resizing:
+    /// simple fullscreen refits its screen (ushineko spec 003, R7).
+    _displays: Vec<Subscription>,
 }
 
 impl AppWindow {
@@ -691,8 +694,16 @@ impl AppWindow {
             _place: None,
             place_write: None,
             _visibility: None,
+            _displays: Vec::new(),
         };
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
+        let handle = window.window_handle();
+        w._displays = vec![
+            cx.observe_window_display(window, |_, window, cx| refit_simple_fullscreen(window, cx)),
+            cx.observe_displays(move |_, cx| {
+                let _ = handle.update(cx, |_, window, cx| refit_simple_fullscreen(window, cx));
+            }),
+        ];
         // Closed in simple fullscreen: back in it, once the window has drawn (spec 003, R6).
         if crate::place::simple_at_start() {
             window.on_next_frame(|window, _| window.toggle_simple_fullscreen());
@@ -10264,5 +10275,20 @@ export default class Probe extends View { render() { return div().child("probe")
             "popup lost its left margin: left = {:?}",
             bounds.left(),
         );
+    }
+}
+
+/// In simple fullscreen, the window keeps the frame of the screen it entered on;
+/// GPUI doesn't follow a resolution change, an unplugged display or a move to
+/// another screen. When its size no longer matches its screen's, leave and enter
+/// again: entering takes the current screen's frame (ushineko spec 003, R7).
+fn refit_simple_fullscreen(window: &mut Window, cx: &App) {
+    if !window.is_simple_fullscreen() {
+        return;
+    }
+    let Some(display) = window.display(cx) else { return };
+    if window.bounds().size != display.bounds().size {
+        window.toggle_simple_fullscreen();
+        window.toggle_simple_fullscreen();
     }
 }

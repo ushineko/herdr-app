@@ -110,7 +110,7 @@ title-bar double clicks. The app never calls any of it.
   still gives native fullscreen.
 - [x] AC4 Mac: quit in simple fullscreen and reopen: back in simple
   fullscreen, on the same display, and leaving it gives the old bounds.
-- [ ] AC5 Mac with an external display: simple fullscreen on the external
+- [x] AC5 Mac with an external display: simple fullscreen on the external
   one; change its resolution, then unplug it: the window refits (R7).
 - [ ] AC6 Mods: `window()` shows `fullscreen: true, simple_fullscreen: true`;
   herdr-mods' layout drops its button padding in simple fullscreen;
@@ -133,6 +133,16 @@ title-bar double clicks. The app never calls any of it.
   leaving gave the old bounds (AC4). Not yet seen: the menu bar on hover,
   another window floating over it, Cmd-Tab, the traffic lights after leaving
   (screen capture isn't permitted from the agent's terminal), the green button.
+- 2026-12-05: the operator saw the menu bar on hover and the traffic lights
+  after leaving (both fine; R8 needs no patch). R7 done in the app, no vendor
+  patch: `refit_simple_fullscreen` (src/window.rs) runs on
+  `observe_window_display` and `observe_displays`, and leaves and re-enters
+  simple fullscreen when the window's size no longer matches its screen's.
+  With the test window in simple fullscreen on the external display, the
+  operator changed the displays (the external went to 1920x1080 and the
+  built-in became main, then back): the window followed to the built-in and
+  filled it (3456x2234 px), then filled the external again (4608x2592 px)
+  (AC5).
 
 ## Out of scope
 
