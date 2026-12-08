@@ -6,7 +6,7 @@
 > first, like specs 001–003. If it proves itself, it is proposed upstream: an
 > issue on herdrdev/herdr-app first.
 
-## Status: INCOMPLETE
+## Status: COMPLETE
 
 ## Context
 
@@ -45,7 +45,7 @@ short, and the cell that sets its width wraps.
       padding equals what `div().px_3()` resolves to at rems 13, 16, 16.9 and
       20.8; an explicit 5px/7px padding gives 12px. Fails without the fix.
 - [x] AC2 `scripts/test-base` (gpui-base) passes on Linux.
-- [ ] AC3 linux-desktop, real window at zoom 1.3 (`herdr-app shot`, read
+- [x] AC3 linux-desktop, real window at zoom 1.3 (`herdr-app shot`, read
       back): the chat table that showed "Ro / w", "596,66 / 2" and "pond /
       snails" shows each on one line.
 - [x] AC4 mac-laptop, real window at zoom 1.3: same table, same result; at
@@ -65,6 +65,8 @@ short, and the cell that sets its width wraps.
   relaunched linux-desktop work window came back narrow (portrait), where the
   table is wider than the view and wraps at its floors (out of scope); to be
   read again in a wide window.
+- 2026-12-07: AC3: linux-desktop work window, wide again, zoom 1.3: "Row",
+  "596,662" and "Illustrated field guide to pond snails" each on one line.
 
 ## Out of scope
 
