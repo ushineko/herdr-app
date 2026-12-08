@@ -3594,12 +3594,18 @@ fn table_cell_padding_x(style: &TextViewStyle, rem_size: Pixels) -> f32 {
     let padding = &style.table_cell().padding;
     let side = |length: Option<DefiniteLength>| match length {
         Some(DefiniteLength::Absolute(length)) => f32::from(length.to_pixels(rem_size)),
-        _ => CELL_PAD_PX / 2.,
+        // HERDR: `px_3` is 0.75rem a side, as the cell draws it. A fixed
+        // `CELL_PAD_PX / 2.` matched it only at a 16px rem: with a larger rem
+        // (an app zoomed in) every column came out short and its widest cell
+        // wrapped (ushineko/herdr-mods#73).
+        _ => f32::from(rems(0.75).to_pixels(rem_size)),
     };
     side(padding.left) + side(padding.right)
 }
 
-const CELL_PAD_PX: f32 = 24.0; // px_3 horizontal padding
+// The padding columns are measured (and cached) with; `render_table` adds the
+// difference to the padding the cells draw (`table_cell_padding_x`).
+const CELL_PAD_PX: f32 = 24.0; // px_3 horizontal padding at a 16px rem
 const CELL_MIN_PX: f32 = 48.0;
 const CELL_BORDER_PX: f32 = 1.0; // border_r_1 drawn by every column but the last
 
@@ -6109,6 +6115,45 @@ mod tests {
 
     /// Table columns are sized from shaped text, so a column of inline code
     /// has to be measured in the code family. Measured in the body font, the
+    /// HERDR: a column is sized with the padding its cells draw (`px_3`, in
+    /// rems) at any rem size, not only at 16px: a larger rem (an app zoomed
+    /// in) left every column short and its widest cell wrapped
+    /// (ushineko/herdr-mods#73). An explicit cell padding is used as set.
+    #[test]
+    fn table_cell_padding_follows_the_rem_size() {
+        use gpui::{DefiniteLength, Styled as _};
+
+        let drawn = |rem_size: Pixels| {
+            let mut cell = div().px_3();
+            let padding = &cell.style().padding;
+            [padding.left, padding.right]
+                .into_iter()
+                .map(|side| match side {
+                    Some(DefiniteLength::Absolute(length)) => {
+                        f32::from(length.to_pixels(rem_size))
+                    }
+                    other => panic!("px_3 should be an absolute length, got {other:?}"),
+                })
+                .sum::<f32>()
+        };
+        let style = TextViewStyle::default();
+        for rem in [13., 16., 16.9, 20.8] {
+            let rem_size = px(rem);
+            let measured = table_cell_padding_x(&style, rem_size);
+            assert!(
+                (measured - drawn(rem_size)).abs() < 0.01,
+                "rem {rem}: columns get {measured}px of padding, cells draw {}px",
+                drawn(rem_size)
+            );
+        }
+
+        let mut cell = StyleRefinement::default();
+        cell.padding.left = Some(px(5.).into());
+        cell.padding.right = Some(px(7.).into());
+        let style = TextViewStyle::default().with_table_cell(cell);
+        assert_eq!(table_cell_padding_x(&style, px(20.8)), 12.);
+    }
+
     /// wide-mono test font makes `col_w` come out at half the rendered width.
     #[test]
     fn table_column_of_inline_code_cells_fits_the_mono_width() {
