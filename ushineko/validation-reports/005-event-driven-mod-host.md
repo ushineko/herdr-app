@@ -1,0 +1,77 @@
+# Validation report — spec 005, event-driven mod host
+
+Status: in progress. R0 done (2026-12-21); R1–R7 not started.
+
+## R0 — baseline (mac-laptop, fork 0.1.20-ushineko.2)
+
+Idle as far as possible. The one terminal printing was the agent session doing
+this work; Claude Code's spinner redraws while it works, so the agent can't measure
+a truly idle app from inside it.
+
+- `top`, 7 × 3 s: the app used **48.0%** on average (47.3–51.7).
+- `sample`, 10 s, main thread: 3,121 samples in total, 296 of them waiting in the run loop.
+  The main thread was busy about 90% of the time.
+
+| Where the main thread spent its samples | Samples | Share |
+|---|---|---|
+| QuickJS scheduler resuming mod tasks (`engine::quickjs::scheduler::schedule`) | 866 | 28% |
+| … of which: host calls from JS (`RustFunction`); data built for JS (`host_modules::into_js`) | 189; 109 | |
+| prepaint / paint of mod views (`Div::prepaint`, `ScriptView` draw) | ~813 | 26% |
+| `ScriptView::render` (a mod's render function) | 183 | 6% |
+| `flush_documents` | 4 | 0.1% |
+| `terminals_listed` / `tend_terminals` | 3 | 0.1% |
+| `publish_*` | 1 | 0% |
+| `CAMetalLayer nextDrawable` | 4 | 0.1% |
+
+**Finding.** The two host loops cost almost nothing, under 0.3% of the main
+thread's samples. The idle cost comes from mod tasks (timers and loops in mods)
+and from drawing what they change. So R5 and R6 buy no CPU directly. They are in
+scope for D2/D3 (a host with no polling) and so that mods that wait on R1/R2 are
+woken at once rather than at the next 400 or 500 ms tick. AC6 (no higher than
+baseline) is the right bar for them. The CPU saving belongs to herdr-mods spec 039
+and to the other mods with timers: nested-tabs (about 4 points) and spaces-bar
+(about 3), measured 2026-12-20.
+
+## R0 — inventory of the polling loops
+
+### `poll()`, every 400 ms (`src/window.rs` ~756, body ~4687)
+
+| Duty | Depends on it | Event replacement |
+|---|---|---|
+| `flush_documents(false)` | mirror docs (`mirror_sync`): writes the model's document when it differs from the last one written; retries a slot that became `ready()` | Already called after model changes (~900, ~2744, ~3252, ~3434, ~5450). Add calls where a slot becomes ready (reply received, drag ended) and at model mutations not yet covered. **Open:** list the mutations not routed through those calls. |
+| `update_label()` / `update::status()` | update badge, settings screen | a notification (channel or callback) from `crate::update` when `READY` or status changes |
+| `bench::note_mods(read_metrics())` | bench only | record at the end of a mod run or refresh |
+| every 25th poll (10 s): `observe()` telemetry | telemetry | on window activation and on model change, throttled at the source (one-shot) |
+| no file events, or every 25th poll: `reload_config`, `check_layout_file`, `sync_folders` | config, layout, folders | file events (`file_events`) already cover these. Without file events, report the error (R5). **Open:** when is `file_events` `None`? |
+| overlay expiry | toasts | one-shot timer per overlay with `expires` |
+| `window.is_window_active()` change → `sync` / `looked.clear()` / `publish_window` | mods' `appWindow()`, seen state, alerts' `looking` | `cx.observe_window_activation` |
+| `is_dark(window.appearance())` change → `apply_look` | system theme | `observe_window_appearance` |
+
+### Core-event drain, every 500 ms (`src/window.rs` ~849–902)
+
+| Duty | Event replacement |
+|---|---|
+| `events.try_recv()` drain (`async_channel::Receiver<Stream>`) | `events.recv().await`, then drain for 16 ms (R6) |
+| re-subscribe after the stream closes | at once on close |
+| `machine.list` every 5th tick (2.5 s), or after terminal events | **Open (R7):** after events only, or a herdr-core `machine` event |
+| `terminals_listed` (with events) or **`tend_terminals(false)` (every tick, with no events)** | see below |
+| `sync` when documents changed; `flush_documents(refresh)` | follows the events |
+| `fit_hidden_tabs`: sizes hidden tabs' terminals once the window is "the same at two ticks" | on window bounds or cell change: a one-shot settle timer |
+
+`tend_terminals(false)` is called every 500 ms even when nothing arrived. It:
+- reconciles labels and works out `looking`, which is visible and window-active, for alerts and `set_word`;
+- calls `reattach_if_needed` on every terminal, retrying lost or ended streams;
+- `tell_term`s each view, and `track_folders`.
+
+With no tick, each of these needs a trigger:
+- `looking`: a visibility change (tab switch, `sync`) or window activation;
+- reattach: the stream's own end or lost event, with a one-shot retry back-off;
+- the rest: model change.
+
+**Open:** whether `tell_term` or `track_folders` depend on time.
+
+## Next
+
+R2 `nextChange()` first, the smallest piece. Then R1 `watchTerminal`, R3
+`readTerminal`, then R6 and R5 (R6 before R5, as R5's open points depend on what
+the drain feeds).
