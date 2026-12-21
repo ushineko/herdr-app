@@ -762,7 +762,8 @@ impl TerminalView {
         self.publish_scroll_if_changed(cx);
         // Mods waiting in watchTerminal() hear of it, on screen or not.
         if output || size_changed {
-            crate::mods::terminal_output(&self.address, cx);
+            let grid = self.grid.clone();
+            crate::mods::terminal_output(&self.address, move || Some(grid.borrow().vt.screen_signature()), cx);
         }
         // Output in a terminal nobody sees doesn't redraw the window; it's
         // drawn fresh when shown again. Nor does output that changed nothing
@@ -6387,6 +6388,19 @@ mod tests {
         assert_eq!(pages_to_lines(-0.5, 24), -12);
         assert_eq!(pages_to_lines(-0.5, 25), -13, "half of an odd row count rounds away from zero");
         assert_eq!(pages_to_lines(0.02, 24), 0);
+    }
+
+    #[gpui::test]
+    fn output_to_a_watched_view_wakes_its_watcher_without_leasing_it_twice(cx: &mut gpui::TestAppContext) {
+        // The view is tracked (as panes are) and being updated when output comes:
+        // the watch must take the screen's hash from it, not through its entity.
+        use gpui::AppContext;
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "tw".into(), (40, 5), cx));
+        cx.update(|_| crate::mods::track_pane_view("pw".into(), &terminal));
+        let (_reads, woken) = cx.update(|cx| crate::mods::watch_terminal_for_test(77, "tw", cx));
+        terminal.update(cx, |terminal, cx| terminal.ingest_test_output(b"new text\r\n", cx));
+        assert!(woken.try_recv().is_ok(), "new text on screen wakes the watcher");
+        crate::mods::untrack_pane_view("pw");
     }
 
     #[gpui::test]

@@ -937,6 +937,15 @@ fn watch_terminal(copy: u64, address: &str, now: std::time::Instant, signature: 
     })
 }
 
+/// Tests: copy `copy` (registered as loaded) waits on `address`'s next change.
+#[cfg(test)]
+pub(crate) fn watch_terminal_for_test(copy: u64, address: &str, cx: &App) -> (Rc<dyn std::any::Any>, async_channel::Receiver<()>) {
+    let reads = Rc::new(RefCell::new(LiveReads::default()));
+    LIVE_READS.with_borrow_mut(|copies| { copies.insert(copy, Rc::downgrade(&reads)); });
+    let (pending, _) = watch_terminal(copy, address, std::time::Instant::now(), || screen_signature(address, cx));
+    (reads as Rc<dyn std::any::Any>, pending.unwrap_err())
+}
+
 /// Sets a timer that calls `terminal_watch_due` for `address` after each delay.
 fn schedule_terminal_watch(address: &str, delays: Vec<std::time::Duration>, cx: &mut App) {
     for delay in delays {
@@ -952,12 +961,13 @@ fn schedule_terminal_watch(address: &str, delays: Vec<std::time::Duration>, cx: 
 }
 
 /// Called by a terminal view when output (bytes, or a resize) arrived, on
-/// screen or not.
-pub fn terminal_output(address: &str, cx: &mut App) {
+/// screen or not. `signature`: its screen's hash, from the view itself (it is
+/// being updated: reading it through its entity again would double-lease it).
+pub fn terminal_output(address: &str, signature: impl FnMut() -> Option<u64>, cx: &mut App) {
     if TERM_WATCHES.with_borrow(|all| all.is_empty()) {
         return;
     }
-    let delays = note_terminal_output(address, std::time::Instant::now(), || screen_signature(address, cx));
+    let delays = note_terminal_output(address, std::time::Instant::now(), signature);
     schedule_terminal_watch(address, delays, cx);
 }
 

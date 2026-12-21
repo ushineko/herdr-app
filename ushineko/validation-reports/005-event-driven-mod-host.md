@@ -286,6 +286,22 @@ event or until a known time:
 - `cargo test --locked -p herdr-app`: 740 + 8 passed. clippy: none in
   `src/mods.rs`; the `src/vt.rs` warnings were there before.
 
+## Fix: crash at start with the same-text check (2026-12-21)
+
+- **What happened:** 802d779 crashed at start on mac-laptop (SIGABRT, GPUI
+  `double_lease_panic`). `TerminalView::ingest` called `mods::terminal_output`,
+  which hashed the screen through `PANE_VIEWS`, reading the entity that was being
+  updated. Herdr was down about 90 s, with three crash reports at
+  15:47:17–15:47:44, until the fixed build was installed.
+- **Fix:** the view passes its own hash (a closure over its `grid`).
+  `screen_signature` through the entity stays for the timer and the host call,
+  which run outside the view's update.
+- **Test:** `terminal::tests::output_to_a_watched_view_wakes_its_watcher_without_leasing_it_twice`.
+  It fails on the old path (checked by putting it back) and passes with the fix.
+  `cargo test --locked -p herdr-app`: 741 + 8 passed.
+- **Lesson:** a change on the output path needs a test that runs `ingest` with a
+  watcher before it is installed.
+
 ## Next
 
 R2 `nextChange()` first, the smallest piece. Then R1 `watchTerminal`, R3
