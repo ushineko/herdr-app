@@ -59,21 +59,24 @@ What the host already does (read at HEAD 3de028e):
 ### Mod API
 
 - **R1. `watchTerminal(address): TerminalWatch`.** A cancellable promise that
-  resolves after the terminal's next shown change (what `shows_change` reports).
-  It resolves at once if a change came since the copy's last call for that
-  address. It follows `files::next_change`: bounded(1) waiters per address,
-  pending state coalesced, `cancel()`, and pending calls cancelled when the copy
-  closes.
-  - **Rate:** at most one wake per waiter per 150 ms (a host constant), so a
-    spinner can't flood a mod. A change inside the window is delivered at its
-    end, not dropped.
-  - **Damage state:** watching must not consume the damage state the renderer
-    uses. The host records "changed" next to the existing `shows_change` call,
-    or keeps a separate output counter, and calls nothing twice.
+  resolves after the terminal's next output: bytes received, or a resize. Its
+  view need not be on screen. It resolves at once if output came since the
+  copy's last wake for that address. Per (copy, terminal) it keeps a pending
+  flag and the time of the last wake; it can be cancelled, and an unloaded
+  copy's watches are dropped. Done 2026-12-21.
+  - **Rate:** at most one wake per waiter per 150 ms (`WATCH_INTERVAL`), so a
+    spinner can't flood a mod. Output inside the interval is delivered at its
+    end, by one timer, not dropped.
+  - **Damage state:** it doesn't use `shows_change()`. That check runs only for
+    views on screen and captures the render state, so calling it for hidden
+    views would cost a capture per batch. The watch reports that output arrived.
+    The mod reads the screen (`terminalRows`, `readTerminal`) and compares, as
+    ushi-naruse already does. A spinner that only changes the title still wakes
+    it, at most every 150 ms.
   - **No view:** a terminal with no pane in this window rejects with an error that
-    names the reason. A remote machine's terminal in one of this window's panes
-    has a view and is watched like a local one. R0 verifies this. The mod then shows that
-    it can't follow that terminal; no fallback poll.
+    names it. A remote machine's terminal in one of this window's panes has a
+    view and is watched like a local one. The check is made at call time; a call
+    waiting when its pane closes stays pending until cancelled.
 - **R2. `nextChange(): Promise<string[]>`.** Resolves with the snapshot keys
   (`"panes"`, `"focused"`, `"terminals"`, `"window"`, `"shared"`, …) that the
   copy has read and whose revision moved since its last `nextChange()`, or since

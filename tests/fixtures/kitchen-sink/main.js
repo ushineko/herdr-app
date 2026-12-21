@@ -144,6 +144,7 @@ import {
   nextCommand,
   watchFolder,
   nextChange,
+  watchTerminal,
 } from "herdr";
 
 class ChildCard extends View {
@@ -483,6 +484,9 @@ export default class KitchenSink extends View {
 
     this.changes = nextChange();
     this.changes.cancel();
+
+    this.output = watchTerminal("t1");
+    this.output.cancel();
 
     this.asyncTask = cx.spawn(async (acx) => {
       await acx.sleep(1);

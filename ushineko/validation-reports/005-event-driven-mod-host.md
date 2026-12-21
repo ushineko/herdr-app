@@ -1,6 +1,6 @@
 # Validation report — spec 005, event-driven mod host
 
-Status: in progress. R0 and R2 done (2026-12-21); R1, R3–R7 not started.
+Status: in progress. R0, R1 and R2 done (2026-12-21); R3–R7 not started.
 
 ## R0 — baseline (mac-laptop, fork 0.1.20-ushineko.2)
 
@@ -111,6 +111,43 @@ restarts Herdr.
 (`TerminalEvent::ScrollChanged` → `panes_scrolled`), so a copy that has read
 `panes()` wakes when a terminal it shows scrolls. Render already re-runs on it
 today. A mod that only needs focus can read `focused()` instead.
+
+## R1 — `watchTerminal(address)` (2026-12-21)
+
+**Changes**
+- `src/mods.rs`:
+  - `TermWatch` per (copy, terminal), and `WATCH_INTERVAL` (150 ms);
+  - `note_terminal_output`, `terminal_watch_due` and `watch_terminal`: pure state
+    changes that take `now` and return the timer delays to set;
+  - `schedule_terminal_watch`, which sets one-shot timers through `App::spawn`;
+  - `terminal_output`, which the view calls;
+  - the host export, which checks for a view first.
+- `src/terminal.rs` `ingest`: calls `mods::terminal_output` after data or a
+  resize, on screen or not. It returns at once when nothing is watched.
+- Docs: `herdr.d.ts` (and `api/`) and `AGENTS.md`. Stubs: render tests and the
+  kitchen sink.
+
+**Deviation from the spec as first written:** it wakes on output, not on a
+damage check. The reason is in R1 (`shows_change` runs only on screen, and
+captures the render state).
+
+**Tests** (mac-laptop)
+
+New tests:
+- `watch_terminal_wakes_on_output_and_paces_wakes`:
+  - another terminal's output doesn't wake it;
+  - output wakes it at once;
+  - output 50 ms after a wake is deferred to 150 ms, with one timer for further output;
+  - output while nothing waits is returned once by the next call.
+- `watch_terminal_drops_cancelled_calls_and_unloaded_copies`.
+
+Results:
+- `cargo test --locked -p herdr-app`: 735 + 8 passed, 0 failed.
+- clippy: no warnings in `src/mods.rs`. The one in `src/terminal.rs` (line 189,
+  `type_complexity`) was there before this change.
+
+**Not tested by unit tests:** the no-view rejection, and the timer firing in a
+running app. Both need an `App` with panes; to check in a real window.
 
 ## Next
 

@@ -679,11 +679,13 @@ impl TerminalView {
     fn ingest(&mut self, batch: impl IntoIterator<Item = Stream>, cx: &mut Context<Self>) -> bool {
         let mut open = true;
         let mut size_changed = false;
+        let mut output = false;
         let title = {
             let mut g = self.grid.borrow_mut();
             for item in batch {
                 match item {
                     Stream::Data(bytes) => {
+                        output = true;
                         g.vt.allow_clipboard_write(crate::settings::get().clipboard_write);
                         g.vt.write(&bytes);
                         let [clipboard, primary] = g.vt.take_clipboard();
@@ -752,6 +754,10 @@ impl TerminalView {
             })));
         }
         self.publish_scroll_if_changed(cx);
+        // Mods waiting in watchTerminal() hear of it, on screen or not.
+        if output || size_changed {
+            crate::mods::terminal_output(&self.address, cx);
+        }
         // Output in a terminal nobody sees doesn't redraw the window; it's
         // drawn fresh when shown again. Nor does output that changed nothing
         // on screen (an agent spinning its title).

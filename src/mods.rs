@@ -721,6 +721,8 @@ thread_local! {
     static REVISIONS: RefCell<HashMap<&'static str, u64>> = RefCell::new(HashMap::new());
     /// Pending `nextChange()` calls: (copy, sender of the keys that moved).
     static CHANGE_WAITERS: RefCell<Vec<(u64, ChangeSender)>> = const { RefCell::new(Vec::new()) };
+    /// `watchTerminal()` state, one per (copy, terminal) watched.
+    static TERM_WATCHES: RefCell<Vec<TermWatch>> = const { RefCell::new(Vec::new()) };
     static COPY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static OVERLAY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -804,6 +806,136 @@ fn wake_changes() {
         }
     }
     CHANGE_WAITERS.with_borrow_mut(|w| w.extend(waiting));
+}
+
+/// A copy waits at least this long between two wakes for one terminal, so a
+/// program printing all the time (a spinner) can't flood it.
+const WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// What one copy knows about one terminal's output.
+struct TermWatch {
+    copy: u64,
+    address: String,
+    /// Output came since the copy was last woken (or first watched).
+    pending: bool,
+    last_wake: Option<std::time::Instant>,
+    waiters: Vec<async_channel::Sender<()>>,
+    /// A wake is due at the end of the interval (a timer is set).
+    deferred: bool,
+}
+
+impl TermWatch {
+    fn waiting(&self) -> bool {
+        self.waiters.iter().any(|w| !w.is_closed())
+    }
+
+    /// How long until this copy may be woken again (zero: now).
+    fn wait_left(&self, now: std::time::Instant) -> std::time::Duration {
+        self.last_wake.map_or(std::time::Duration::ZERO, |t| WATCH_INTERVAL.saturating_sub(now - t))
+    }
+
+    fn wake(&mut self, now: std::time::Instant) {
+        for w in self.waiters.drain(..) {
+            let _ = w.try_send(());
+        }
+        self.pending = false;
+        self.last_wake = Some(now);
+    }
+
+    /// Wakes the copy if output is pending and it may be woken; else returns
+    /// the delay to set a timer for (once: none while one is set).
+    fn settle(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
+        if !self.pending || !self.waiting() {
+            return None;
+        }
+        let left = self.wait_left(now);
+        if left.is_zero() {
+            self.wake(now);
+            None
+        } else if self.deferred {
+            None
+        } else {
+            self.deferred = true;
+            Some(left)
+        }
+    }
+}
+
+/// Output (bytes, or a resize) reached the view of `address`: wakes its watchers,
+/// or returns the delays to call `terminal_watch_due` after.
+fn note_terminal_output(address: &str, now: std::time::Instant) -> Vec<std::time::Duration> {
+    TERM_WATCHES.with_borrow_mut(|all| {
+        all.iter_mut().filter(|w| w.address == address).filter_map(|w| {
+            w.pending = true;
+            w.settle(now)
+        }).collect()
+    })
+}
+
+/// A deferred wake for `address` is due.
+fn terminal_watch_due(address: &str, now: std::time::Instant) -> Vec<std::time::Duration> {
+    TERM_WATCHES.with_borrow_mut(|all| {
+        all.iter_mut().filter(|w| w.address == address && w.deferred).filter_map(|w| {
+            w.deferred = false;
+            w.settle(now)
+        }).collect()
+    })
+}
+
+/// `watchTerminal(address)` for `copy`: Ok when output came since its last wake
+/// and it may be woken now; else a channel that is woken later, and maybe a delay
+/// to set a timer for.
+fn watch_terminal(copy: u64, address: &str, now: std::time::Instant) -> (Result<(), async_channel::Receiver<()>>, Option<std::time::Duration>) {
+    TERM_WATCHES.with_borrow_mut(|all| {
+        // Copies that unloaded leave their watches behind; drop them here.
+        all.retain(|w| LIVE_READS.with_borrow(|c| c.get(&w.copy).is_some_and(|r| r.strong_count() > 0)));
+        let i = match all.iter().position(|w| w.copy == copy && w.address == address) {
+            Some(i) => i,
+            None => {
+                all.push(TermWatch { copy, address: address.to_owned(), pending: false, last_wake: None, waiters: Vec::new(), deferred: false });
+                all.len() - 1
+            }
+        };
+        let w = &mut all[i];
+        w.waiters.retain(|tx| !tx.is_closed());
+        if w.pending && w.wait_left(now).is_zero() && !w.waiting() {
+            w.pending = false;
+            w.last_wake = Some(now);
+            return (Ok(()), None);
+        }
+        let (tx, rx) = async_channel::bounded(1);
+        w.waiters.push(tx);
+        (Err(rx), w.settle(now))
+    })
+}
+
+/// Sets a timer that calls `terminal_watch_due` for `address` after each delay.
+fn schedule_terminal_watch(address: &str, delays: Vec<std::time::Duration>, cx: &mut App) {
+    for delay in delays {
+        let address = address.to_owned();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(delay).await;
+            cx.update(|cx| {
+                let more = terminal_watch_due(&address, std::time::Instant::now());
+                schedule_terminal_watch(&address, more, cx);
+            });
+        }).detach();
+    }
+}
+
+/// Called by a terminal view when output (bytes, or a resize) arrived, on
+/// screen or not.
+pub fn terminal_output(address: &str, cx: &mut App) {
+    if TERM_WATCHES.with_borrow(|all| all.is_empty()) {
+        return;
+    }
+    let delays = note_terminal_output(address, std::time::Instant::now());
+    schedule_terminal_watch(address, delays, cx);
+}
+
+/// Whether a pane of this window holds a view of `address`.
+fn has_terminal_view(address: &str, cx: &App) -> bool {
+    PANE_VIEWS.with_borrow(|views| views.values().filter_map(|v| v.upgrade()).any(|v| v.read(cx).address == address))
 }
 
 /// `nextChange()` for `copy`: the keys that moved at once, else a channel that
@@ -1702,6 +1834,23 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 result.map(|v| to_host(&json!(v))).map_err(HostError::new)
             })
         })
+        .cancellable_async_function("watchTerminal", HostValue::Null, move |a| {
+            let address = a.string(0)?.to_owned();
+            let pending = herdr_shell::with_current_app(|cx| {
+                if !has_terminal_view(&address, cx) {
+                    return Err(HostError::new(format!("terminal {address} has no pane in this window")));
+                }
+                let (pending, delay) = watch_terminal(copy, &address, std::time::Instant::now());
+                schedule_terminal_watch(&address, delay.into_iter().collect(), cx);
+                Ok(pending)
+            }).ok_or_else(|| HostError::new("no app to watch terminals"))??;
+            Ok(async move {
+                if let Err(rx) = pending {
+                    rx.recv().await.map_err(|_| HostError::new("herdr-app is shutting down"))?;
+                }
+                Ok(HostValue::Null)
+            })
+        })
         .cancellable_async_function("nextChange", HostValue::Array(vec![]), move |_| {
             let pending = next_change(copy);
             Ok(async move {
@@ -2323,6 +2472,64 @@ mod tests {
             assert!(publish_focused(json!({"pane":"p4"})));
             CHANGE_WAITERS.with_borrow(|w| assert!(w.is_empty()));
             CHANGE_WAITERS.with_borrow_mut(Vec::clear);
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn watch_terminal_wakes_on_output_and_paces_wakes() {
+        use std::time::{Duration, Instant};
+        std::thread::spawn(|| {
+            let reads = Rc::new(RefCell::new(LiveReads::default()));
+            LIVE_READS.with_borrow_mut(|copies| { copies.insert(11, Rc::downgrade(&reads)); });
+            let t0 = Instant::now();
+            // Nothing yet: it waits, with no timer.
+            let (first, delay) = watch_terminal(11, "t1", t0);
+            let rx = first.unwrap_err();
+            assert_eq!(delay, None);
+            // Another terminal's output doesn't wake it.
+            assert!(note_terminal_output("t2", t0).is_empty());
+            assert!(rx.try_recv().is_err());
+            // Its own output does, at once.
+            assert!(note_terminal_output("t1", t0).is_empty());
+            assert!(rx.try_recv().is_ok());
+            // Output 50 ms later, with a call waiting: deferred to the end of the 150 ms.
+            let (second, _) = watch_terminal(11, "t1", t0 + Duration::from_millis(40));
+            let rx = second.unwrap_err();
+            let delays = note_terminal_output("t1", t0 + Duration::from_millis(50));
+            assert_eq!(delays, vec![Duration::from_millis(100)]);
+            assert!(rx.try_recv().is_err());
+            // More output meanwhile sets no second timer.
+            assert!(note_terminal_output("t1", t0 + Duration::from_millis(90)).is_empty());
+            // The timer: one wake.
+            assert!(terminal_watch_due("t1", t0 + Duration::from_millis(150)).is_empty());
+            assert!(rx.try_recv().is_ok());
+            // Output while nobody waits is kept: the next call resolves at once.
+            assert!(note_terminal_output("t1", t0 + Duration::from_millis(400)).is_empty());
+            assert!(watch_terminal(11, "t1", t0 + Duration::from_millis(500)).0.is_ok());
+            // …and only once.
+            assert!(watch_terminal(11, "t1", t0 + Duration::from_millis(700)).0.is_err());
+            TERM_WATCHES.with_borrow_mut(Vec::clear);
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn watch_terminal_drops_cancelled_calls_and_unloaded_copies() {
+        use std::time::Instant;
+        std::thread::spawn(|| {
+            let reads = Rc::new(RefCell::new(LiveReads::default()));
+            LIVE_READS.with_borrow_mut(|copies| { copies.insert(12, Rc::downgrade(&reads)); });
+            let now = Instant::now();
+            // A cancelled call (receiver dropped) isn't woken; the output stays pending.
+            drop(watch_terminal(12, "t3", now).0.unwrap_err());
+            assert!(note_terminal_output("t3", now).is_empty());
+            assert!(watch_terminal(12, "t3", now).0.is_ok());
+            // A copy that unloaded loses its watches at the next call.
+            drop(reads);
+            let other = Rc::new(RefCell::new(LiveReads::default()));
+            LIVE_READS.with_borrow_mut(|copies| { copies.insert(13, Rc::downgrade(&other)); });
+            let _ = watch_terminal(13, "t3", now);
+            TERM_WATCHES.with_borrow(|all| assert!(all.iter().all(|w| w.copy == 13)));
+            TERM_WATCHES.with_borrow_mut(Vec::clear);
         }).join().unwrap();
     }
 

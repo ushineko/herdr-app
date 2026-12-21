@@ -562,6 +562,25 @@ export function nextCommand(): Promise<string>;
  */
 export function nextChange(): ChangeWait;
 
+/**
+ * Waits for a terminal's next output: resolves (with null) once bytes arrive or it
+ * resizes, at once if some came since this copy's last wake for it. Shown or not
+ * (a hidden tab's terminal too). At most one wake per 150 ms per terminal: output
+ * in between is delivered at the end of the interval, not dropped. It says that
+ * something arrived, not what: read it with terminalRows and compare.
+ * Rejects when no pane of this window holds the terminal (remote terminals in a
+ * pane here are fine). Call cancel() to stop waiting (it resolves with null).
+ * Closing the copy cancels it.
+ *   cx.spawn(async (cx) => { for (;;) { await watchTerminal(t); this.read(t); cx.notify(); } });
+ */
+export function watchTerminal(address: string): TerminalWatch;
+
+/** One pending watchTerminal(). */
+export interface TerminalWatch extends Promise<null> {
+  /** Resolves with null and stops waiting. Safe to call again or after settlement. */
+  cancel(): void;
+}
+
 /** One pending nextChange(). */
 export interface ChangeWait extends Promise<string[]> {
   /** Resolves with [] and stops waiting. Safe to call again or after settlement. */
