@@ -1,0 +1,159 @@
+# 005 — Event-driven mod host: watchTerminal, nextChange, no polling loops
+
+**Issue**: ushineko/herdr-mods#78 (for ushineko/herdr-mods#77)
+
+> Fork patch (ushineko/herdr-app), run day to day first, like specs 001–004.
+> If it proves itself, it is proposed upstream: an issue on herdrdev/herdr-app
+> first.
+
+## Status: INCOMPLETE
+
+## Context
+
+The herdr-mods chat, ushi-naruse, polls to learn what changed. A 2 s `check()` timer
+starts `hc read` and `test -e` processes, and a 300 ms `focusInput()` timer
+rebuilds `panes()`. With every chat idle, the mod cost about 10 points of the app's
+CPU on mac-laptop (2026-12-20, herdr-mods#77). The operator decided on 2026-12-21
+that ushi-naruse becomes fork-only and fully event-driven. That includes the app's
+own polling loops that it depends on.
+
+What the host already does (read at HEAD 3de028e):
+
+- **Live reads re-render.** A copy's first read of a snapshot key records the
+  key's revision (`src/mods.rs` `reader`/`read`, ~909–977). `publish_changed`
+  bumps `REVISIONS[key]` only when the value changed (`src/mods.rs` ~759), and
+  `refresh_snapshot_mods` invalidates the copies that read it
+  (`src/window.rs` ~2127). Pane focus (`publish_model`), agent status
+  (`terminals_listed` / `tend_terminals`) and `setShared` all get there. A
+  refresh only invalidates, though, so a copy that isn't drawn may not run
+  render until it is shown (inferred, not verified).
+- **Awaitable host calls exist.** `nextCommand` (`src/mods.rs` ~1623) uses an
+  unbounded per-copy channel. `watchFolder` → `files::next_change`
+  (`src/files.rs` ~173) uses bounded(1) waiters with a coalesced pending set
+  and can be cancelled. That is the pattern to follow.
+- **The app sees all terminal output.** Every tab's terminal panes stay attached,
+  hidden tabs included. `TerminalView::ingest` (`src/terminal.rs` ~679) gets
+  each byte batch, and `vt.shows_change()` (`src/vt.rs` ~1798, a Ghostty damage
+  check) decides whether to redraw. No one outside the view is told.
+  `terminalRows()` reads any tracked view, drawn or not.
+- **Two polling loops** (`src/window.rs`):
+  - **`poll()` every 400 ms** (~756; body ~4687). It handles document flushes,
+    the update label and status, bench metrics, a disk re-check every 25th poll
+    (`observe`, config, layout, folders), overlay expiry, window activation and
+    system dark mode.
+  - **The core-event drain every 500 ms** (~849–902). It drains
+    `async_channel::Receiver<Stream>` with `try_recv`, and asks `machine.list`
+    on every 5th tick or after terminal events.
+
+## Decisions (operator, 2026-12-21)
+
+- **D1.** ushi-naruse is fork-only. Nothing here needs to work on the released
+  app.
+- **D2.** Fully event-driven: no fixed-interval loop in the host paths below, and
+  none in the mod. A one-shot timer for something due at a known time (an
+  overlay's expiry, a coalescing window) is allowed. A repeating poll is not.
+- **D3.** The app's own loops are in scope (R5, R6).
+
+## Requirements
+
+### Mod API
+
+- **R1. `watchTerminal(address): TerminalWatch`.** A cancellable promise that
+  resolves after the terminal's next shown change (what `shows_change` reports).
+  It resolves at once if a change came since the copy's last call for that
+  address. It follows `files::next_change`: bounded(1) waiters per address,
+  pending state coalesced, `cancel()`, and pending calls cancelled when the copy
+  closes.
+  - **Rate:** at most one wake per waiter per 150 ms (a host constant), so a
+    spinner can't flood a mod. A change inside the window is delivered at its
+    end, not dropped.
+  - **Damage state:** watching must not consume the damage state the renderer
+    uses. The host records "changed" next to the existing `shows_change` call,
+    or keeps a separate output counter, and calls nothing twice.
+  - **No view:** a terminal with no pane in this window rejects with an error that
+    names the reason. A remote machine's terminal in one of this window's panes
+    has a view and is watched like a local one. R0 verifies this. The mod then shows that
+    it can't follow that terminal; no fallback poll.
+- **R2. `nextChange(): Promise<string[]>`.** Resolves with the snapshot keys
+  (`"panes"`, `"focused"`, `"terminals"`, `"window"`, `"shared"`, …) whose
+  revision moved since the copy last read them, or since its last
+  `nextChange()`. It is woken from `publish_changed`, and from `setShared` for
+  `"shared"`. It works for copies that aren't drawn. It can be cancelled, and is
+  cancelled when the copy closes.
+- **R3. `readTerminal(address, { lines? })`.** The `terminal.read` RPC made
+  inside the app (`Core::call`, `src/hc.rs` ~504) on the background executor, in
+  place of the `hc read` subprocess. Same result shape as `hc read`'s stdout.
+- **R4. Typings.** `herdr.d.ts` documents R1–R3 with their limits (rate,
+  no-view error, cancellation).
+
+### Host loops
+
+- **R5. Replace `poll()`.** Each of its duties moves to the event that causes it:
+  - **Window activation:** `cx.observe_window_activation`.
+  - **Dark mode:** `observe_window_appearance`.
+  - **Overlay expiry:** a one-shot timer per overlay with `expires`, cancelled
+    when the overlay closes.
+  - **Update label and status:** a notification from `crate::update` when they
+    change. Metrics are recorded where they are produced.
+  - **Disk re-check every 25th poll:** dropped where file events are active, since
+    file events already cover it. Without file events, `observe` reports the error
+    instead of falling back to polling. R0 confirms which platforms can lack file
+    events (Linux's 4096-directory limit applies to `watchFolder`, not to the
+    app's own config watch; verify).
+  - **`flush_documents(false)`:** run where the model or document state changes,
+    which R0 identifies.
+
+  No repeating `poll()` remains.
+- **R6. Replace the drain loop.** The task awaits `events.recv()` instead of
+  sleeping 500 ms. After the first event it drains whatever else has arrived in
+  the next 16 ms (one coalescing window), then applies the batch once. A
+  re-subscribe after a closed stream happens at once.
+- **R7. `machine.list`.** The core stream has no machine event (herdr-core
+  `schema/README.md` event table), so today it is polled every 2.5 s. R0
+  decides between asking for it only after events that can change it (terminal
+  events from a remote, a lost subscription), and adding a `machine` event to
+  herdr-core. A herdr-core change gets its own issue and spec there.
+
+### Inventory and measurement
+
+- **R0.** Before changing anything:
+  - list every duty of the two loops with the code that depends on it, and
+    confirm or correct R5 to R7;
+  - measure the app's idle CPU on mac-laptop (all chats idle, nothing printing)
+    with `top`, as in herdr-mods#77.
+
+  Both go in the validation report.
+
+## Acceptance criteria
+
+- [ ] AC1 R0 inventory and baseline are in the validation report.
+- [ ] AC2 `cargo test` covers:
+  - `watchTerminal`: resolves on a change, resolves at once with a pending change,
+    at most one wake per 150 ms under continuous output, cancel, close-cancels,
+    and the no-view error;
+  - `nextChange`: a published change wakes it, an unchanged publish doesn't, and
+    `setShared` wakes it;
+  - the drain task: an event is applied without waiting 500 ms.
+
+  It passes on mac-laptop, linux-desktop and win-vm.
+- [ ] AC3 No repeating timer remains in `poll()`'s or the drain loop's duties:
+  `grep` finds no `loop { … timer(…) }` for them. The validation report lists
+  what replaced each.
+- [ ] AC4 Rendering is unchanged: a busy terminal still draws at the shared ~30 Hz
+  clock, and typing echoes at once (spec 001 E2E steps on mac-laptop).
+- [ ] AC5 Window activation, dark-mode switch, toast expiry, update status, agent
+  status and a remote machine joining all still show, each within about 100 ms.
+  Checked on mac-laptop, linux-desktop and win-vm.
+- [ ] AC6 Idle CPU with the host alone (ushi-naruse unchanged) is no higher than the
+  R0 baseline. Numbers are in the validation report.
+
+## Out of scope
+
+- ushi-naruse's own move to these APIs. That is herdr-mods spec 039, rewritten
+  against R1–R3.
+- Proposing upstream. That waits until this has run day to day.
+
+## Rollback
+
+Revert the fork commits and run `ushineko/install-build`. herdr-mods spec 039
+depends on R1–R3, so revert it first.
