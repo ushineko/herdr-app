@@ -720,7 +720,7 @@ thread_local! {
     static LIVE_READS: RefCell<HashMap<u64, Weak<RefCell<LiveReads>>>> = RefCell::new(HashMap::new());
     static REVISIONS: RefCell<HashMap<&'static str, u64>> = RefCell::new(HashMap::new());
     /// Pending `nextChange()` calls: (copy, sender of the keys that moved).
-    static CHANGE_WAITERS: RefCell<Vec<(u64, ChangeSender)>> = const { RefCell::new(Vec::new()) };
+    static CHANGE_WAITERS: RefCell<Vec<(u64, Option<Vec<String>>, ChangeSender)>> = const { RefCell::new(Vec::new()) };
     /// The core the window talks to, for `readTerminal()`; replaced on reconnect.
     static CORE: RefCell<Option<std::sync::Arc<crate::hc::Core>>> = const { RefCell::new(None) };
     /// `watchTerminal()` state, one per (copy, terminal) watched.
@@ -778,11 +778,11 @@ fn bump(key: &'static str) {
 }
 
 /// The keys `copy` has read whose revision moved since its last `nextChange()`
-/// (or its first read); they count as seen from now on.
-fn take_changes(copy: u64) -> Vec<&'static str> {
+/// (or its first read), among `only` when given; they count as seen from now on.
+fn take_changes(copy: u64, only: Option<&[String]>) -> Vec<&'static str> {
     LIVE_READS.with_borrow(|copies| {
         copies.get(&copy).and_then(Weak::upgrade).map(|reads| {
-            REVISIONS.with_borrow(|r| reads.borrow_mut().take_waited(r))
+            REVISIONS.with_borrow(|r| reads.borrow_mut().take_waited(r, only))
         }).unwrap_or_default()
     })
 }
@@ -791,18 +791,18 @@ fn take_changes(copy: u64) -> Vec<&'static str> {
 /// pending at once in one copy all resolve with the same keys.
 fn wake_changes() {
     let waiters = CHANGE_WAITERS.with_borrow_mut(|w| {
-        w.retain(|(_, tx)| !tx.is_closed());
+        w.retain(|(_, _, tx)| !tx.is_closed());
         std::mem::take(w)
     });
     if waiters.is_empty() {
         return;
     }
-    let mut keys: HashMap<u64, Vec<&'static str>> = HashMap::new();
+    let mut keys: HashMap<(u64, Option<Vec<String>>), Vec<&'static str>> = HashMap::new();
     let mut waiting = Vec::new();
-    for (copy, tx) in waiters {
-        let moved = keys.entry(copy).or_insert_with(|| take_changes(copy));
+    for (copy, only, tx) in waiters {
+        let moved = keys.entry((copy, only.clone())).or_insert_with(|| take_changes(copy, only.as_deref()));
         if moved.is_empty() {
-            waiting.push((copy, tx));
+            waiting.push((copy, only, tx));
         } else {
             let _ = tx.try_send(moved.clone());
         }
@@ -956,15 +956,15 @@ fn has_terminal_view(address: &str, cx: &App) -> bool {
 
 /// `nextChange()` for `copy`: the keys that moved at once, else a channel that
 /// gets them when one does.
-fn next_change(copy: u64) -> Result<Vec<&'static str>, async_channel::Receiver<Vec<&'static str>>> {
-    let moved = take_changes(copy);
+fn next_change(copy: u64, only: Option<Vec<String>>) -> Result<Vec<&'static str>, async_channel::Receiver<Vec<&'static str>>> {
+    let moved = take_changes(copy, only.as_deref());
     if !moved.is_empty() {
         return Ok(moved);
     }
     let (tx, rx) = async_channel::bounded(1);
     CHANGE_WAITERS.with_borrow_mut(|w| {
-        w.retain(|(_, tx)| !tx.is_closed());
-        w.push((copy, tx));
+        w.retain(|(_, _, tx)| !tx.is_closed());
+        w.push((copy, only, tx));
     });
     Err(rx)
 }
@@ -995,8 +995,10 @@ pub fn publish_spaces(v: Value) -> bool {
 pub fn publish_agents(v: Value) -> bool {
     publish("agents", |s| (std::mem::replace(&mut s.agents, v.clone()), v))
 }
+/// A pane's scroll metrics moved: readers of `panes()` re-render, but under its
+/// own key, so `nextChange(["panes"])` isn't woken by every scroll.
 pub fn panes_scrolled() {
-    bump("panes");
+    bump("panes.scroll");
 }
 
 pub fn track_pane_view(pane: String, view: &gpui::Entity<crate::terminal::TerminalView>) {
@@ -1108,9 +1110,9 @@ impl LiveReads {
         self.1.entry(key).or_insert(now);
     }
 
-    fn take_waited(&mut self, revisions: &HashMap<&'static str, u64>) -> Vec<&'static str> {
+    fn take_waited(&mut self, revisions: &HashMap<&'static str, u64>, only: Option<&[String]>) -> Vec<&'static str> {
         let mut moved = Vec::new();
-        for (key, seen) in &mut self.1 {
+        for (key, seen) in self.1.iter_mut().filter(|(k, _)| only.is_none_or(|o| o.iter().any(|x| x == *k))) {
             let revision = revisions.get(key).copied().unwrap_or(0);
             if *seen != revision {
                 *seen = revision;
@@ -1133,7 +1135,14 @@ impl LiveReads {
 }
 
 fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot) -> &Value) -> HostValue {
-    REVISIONS.with_borrow(|r| reads.borrow_mut().record(key, r));
+    REVISIONS.with_borrow(|r| {
+        let mut reads = reads.borrow_mut();
+        reads.record(key, r);
+        // panes() carries scroll metrics, which move under their own key.
+        if key == "panes" {
+            reads.record("panes.scroll", r);
+        }
+    });
     SNAPSHOT.with(|s| {
         let snapshot = s.borrow();
         if key != "panes" {
@@ -1879,8 +1888,12 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 read.map(|r| to_host(&r)).map_err(|e| HostError::new(format!("{e}")))
             })
         })
-        .cancellable_async_function("nextChange", HostValue::Array(vec![]), move |_| {
-            let pending = next_change(copy);
+        .cancellable_async_function("nextChange", HostValue::Array(vec![]), move |a| {
+            let only = a.get(0).map(from_host).filter(|v| !v.is_null()).map(|v| {
+                v.as_array().map(|keys| keys.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())
+                    .ok_or_else(|| HostError::new("nextChange(keys): keys must be an array of strings"))
+            }).transpose()?;
+            let pending = next_change(copy, only);
             Ok(async move {
                 let moved = match pending {
                     Ok(moved) => moved,
@@ -2477,7 +2490,7 @@ mod tests {
             LIVE_READS.with_borrow_mut(|copies| { copies.insert(7, Rc::downgrade(&reads)); });
             read(&reads, "focused", |s| &s.focused);
             // Nothing moved yet: it waits.
-            let rx = next_change(7).unwrap_err();
+            let rx = next_change(7, None).unwrap_err();
             // A key it never read doesn't wake it; an equal publish doesn't either.
             assert!(publish_agents(json!([{"address":"t1"}])));
             assert!(!publish_focused(Value::Null));
@@ -2487,16 +2500,16 @@ mod tests {
             assert_eq!(rx.try_recv().unwrap(), vec!["focused"]);
             // A change while no call waits is returned at once by the next call.
             assert!(publish_focused(json!({"pane":"p2"})));
-            assert_eq!(next_change(7).unwrap(), vec!["focused"]);
+            assert_eq!(next_change(7, None).unwrap(), vec!["focused"]);
             // …and counts as seen: the call after that waits again.
-            assert!(next_change(7).is_err());
+            assert!(next_change(7, None).is_err());
             // Two waiting calls in one copy resolve with the same keys.
-            let (a, b) = (next_change(7).unwrap_err(), next_change(7).unwrap_err());
+            let (a, b) = (next_change(7, None).unwrap_err(), next_change(7, None).unwrap_err());
             assert!(publish_focused(json!({"pane":"p3"})));
             assert_eq!(a.try_recv().unwrap(), vec!["focused"]);
             assert_eq!(b.try_recv().unwrap(), vec!["focused"]);
             // A cancelled call (its receiver dropped) is reclaimed, not woken.
-            drop(next_change(7).unwrap_err());
+            drop(next_change(7, None).unwrap_err());
             assert!(publish_focused(json!({"pane":"p4"})));
             CHANGE_WAITERS.with_borrow(|w| assert!(w.is_empty()));
             CHANGE_WAITERS.with_borrow_mut(Vec::clear);
@@ -2571,12 +2584,36 @@ mod tests {
     }
 
     #[test]
+    fn next_change_waits_on_the_keys_named_only() {
+        std::thread::spawn(|| {
+            let reads = Rc::new(RefCell::new(LiveReads::default()));
+            LIVE_READS.with_borrow_mut(|copies| { copies.insert(14, Rc::downgrade(&reads)); });
+            read(&reads, "panes", |s| &s.panes);
+            read(&reads, "focused", |s| &s.focused);
+            let only = Some(vec!["panes".to_owned()]);
+            let rx = next_change(14, only.clone()).unwrap_err();
+            // A scroll moves "panes.scroll", not "panes"; a focus change isn't named.
+            panes_scrolled();
+            assert!(publish_focused(json!({"pane":"q1"})));
+            assert!(rx.try_recv().is_err());
+            // Unnamed changes stay pending for a call that names them.
+            assert_eq!(next_change(14, Some(vec!["focused".to_owned()])).unwrap(), vec!["focused"]);
+            assert_eq!(next_change(14, None).unwrap(), vec!["panes.scroll"]);
+            // Render still sees a scroll.
+            assert!(snapshot_changed(14));
+            assert!(publish_panes(json!([{"pane":"q1"}])));
+            assert_eq!(rx.try_recv().unwrap(), vec!["panes"]);
+            CHANGE_WAITERS.with_borrow_mut(Vec::clear);
+        }).join().unwrap();
+    }
+
+    #[test]
     fn next_change_does_not_steal_a_pending_render() {
         std::thread::spawn(|| {
             let reads = Rc::new(RefCell::new(LiveReads::default()));
             LIVE_READS.with_borrow_mut(|copies| { copies.insert(8, Rc::downgrade(&reads)); });
             read(&reads, "agents", |s| &s.agents);
-            let rx = next_change(8).unwrap_err();
+            let rx = next_change(8, None).unwrap_err();
             assert!(publish_agents(json!([{"address":"t9","status":"idle"}])));
             assert_eq!(rx.try_recv().unwrap(), vec!["agents"]);
             // The render's own revision is separate: it still re-renders.
@@ -2591,7 +2628,7 @@ mod tests {
             let reads = Rc::new(RefCell::new(LiveReads::default()));
             LIVE_READS.with_borrow_mut(|copies| { copies.insert(9, Rc::downgrade(&reads)); });
             REVISIONS.with_borrow(|r| reads.borrow_mut().record("shared", r));
-            let rx = next_change(9).unwrap_err();
+            let rx = next_change(9, None).unwrap_err();
             bump("shared");
             assert_eq!(rx.try_recv().unwrap(), vec!["shared"]);
             CHANGE_WAITERS.with_borrow_mut(Vec::clear);

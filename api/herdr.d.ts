@@ -554,13 +554,15 @@ export function nextCommand(): Promise<string>;
  * Waits for the next change to what this copy has read: resolves with the keys that
  * moved ("panes", "focused", "terminals", "window", "spaces", "shared", …) since its
  * last nextChange(), or since it first read them; at once if some already have.
+ * `keys`: wait on these only (others stay pending for a call that names them).
+ * A pane's scroll moves "panes.scroll", not "panes".
  * Works when the copy isn't drawn (render runs only when it is). Keys the copy never
  * read don't wake it. Calls pending at once in one copy resolve with the same keys.
  * Call cancel() on the returned promise to stop waiting (it resolves with []).
  * Closing the copy cancels it.
  *   cx.spawn(async (cx) => { for (;;) { const keys = await nextChange(); this.react(keys); cx.notify(); } });
  */
-export function nextChange(): ChangeWait;
+export function nextChange(keys?: string[]): ChangeWait;
 
 /**
  * Waits for a terminal's next output: resolves (with null) once bytes arrive or it

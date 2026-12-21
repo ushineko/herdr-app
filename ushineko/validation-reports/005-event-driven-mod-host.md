@@ -261,6 +261,16 @@ event or until a known time:
 - toast expiry, update badge and dark-mode switch in a running app;
 - what a missed file event would now leave unapplied (AC5 lists what to look at).
 
+## R2 follow-up: key filter and scroll key (2026-12-21, for spec 039)
+
+- `nextChange(keys?)` waits on the named keys only; unnamed changes stay
+  pending for a call that names them.
+- A pane's scroll bumps `"panes.scroll"`, not `"panes"`, so a mod that waits
+  on `"panes"` isn't woken by every scroll. Render still sees scrolls: `read`
+  of `panes` records both keys.
+- New test: `next_change_waits_on_the_keys_named_only`.
+- `cargo test --locked -p herdr-app`: 739 + 8 passed.
+
 ## Next
 
 R2 `nextChange()` first, the smallest piece. Then R1 `watchTerminal`, R3
