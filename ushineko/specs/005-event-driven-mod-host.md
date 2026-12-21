@@ -116,15 +116,32 @@ What the host already does (read at HEAD 3de028e):
     which R0 identifies.
 
   No repeating `poll()` remains.
-- **R6. Replace the drain loop.** The task awaits `events.recv()` instead of
-  sleeping 500 ms. After the first event it drains whatever else has arrived in
-  the next 16 ms (one coalescing window), then applies the batch once. A
-  re-subscribe after a closed stream happens at once.
-- **R7. `machine.list`.** The core stream has no machine event (herdr-core
-  `schema/README.md` event table), so today it is polled every 2.5 s. R0
-  decides between asking for it only after events that can change it (terminal
-  events from a remote, a lost subscription), and adding a `machine` event to
-  herdr-core. A herdr-core change gets its own issue and spec there.
+- **R6. Replace the drain loop.** The task waits for the next core event or a
+  wake (`core_wake`: a reconnect). After the first event it takes what else
+  arrives within 16 ms (`EVENT_BATCH`) and applies the batch once. A closed
+  stream is subscribed to again at once. A subscribe that fails is tried again
+  after 0.5 s, doubling to 30 s, or at once on a wake. Done 2026-12-21. The
+  loop's other per-tick duties moved to events:
+  - **"Looking"** (alerts, done becoming idle): `sync` compares what's shown, and
+    whether the window is in front, with what `tend_terminals` last saw, and
+    tends again when they differ.
+  - **Reattach:** a view whose stream was lost emits `TerminalEvent::Lost`; the
+    window tends again 500 ms later and reattaches if the core still lists the
+    terminal live. A loss on that attach emits again.
+  - **Hidden tabs' size:** `fit_hidden_tabs` runs on each window render and
+    settles on time (the same geometry for 500 ms, `HIDDEN_FIT_SETTLE`), with
+    one timer to look again. A block that changed size requests one more frame,
+    so render sees its new bounds.
+  - **Git branch** (operator, 2026-12-21): the 60 s re-check (`FOLDER_FALLBACK`)
+    is gone. A local repo's HEAD is watched (`files::next_change` on its
+    `--absolute-git-dir`; only its own `HEAD` counts, not `logs/HEAD` or a linked
+    worktree's), and a change asks again. Remote and WSL repos are asked again
+    when a command or an agent's turn ends, as before.
+- **R7. `machine.list`** (operator, 2026-12-21): asked after each batch that
+  changed terminals or documents, after a (re)subscribe, and after a wake; no
+  longer every 2.5 s. A machine whose state changes while it has no terminals
+  shows at the next event. A machine event in herdr-core would close that; it is
+  not planned (herdr-core is upstream, not forked). Done 2026-12-21.
 
 ### Inventory and measurement
 

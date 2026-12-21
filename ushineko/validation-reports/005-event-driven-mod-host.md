@@ -1,6 +1,6 @@
 # Validation report — spec 005, event-driven mod host
 
-Status: in progress. R0–R3 done (2026-12-21); R4 done with them (typings); R5–R7 not started.
+Status: in progress. R0–R4, R6 and R7 done (2026-12-21); R5 (`poll()`) not started.
 
 ## R0 — baseline (mac-laptop, fork 0.1.20-ushineko.2)
 
@@ -174,6 +174,57 @@ ushi-naruse reads `.text`.
 
 **Not tested by unit tests:** the call against a live core. To check in a real
 window: compare its `text` with `hc read` for the same terminal.
+
+## R6 and R7 — the core-event loop (2026-12-21)
+
+**Changes** (`src/window.rs`, unless noted)
+- **The loop** waits on `first_of(events.recv(), core_woken.recv())`. After an
+  event, `EVENT_BATCH` (16 ms) passes, then whatever else has arrived is drained
+  as one batch.
+- **Subscribe retry:** 0.5 s doubling to 30 s, or at once on a wake. `reconnected`
+  sends `core_wake`.
+- **`machine.list`** is asked when terminals or documents changed, after a
+  subscribe, or after a wake (R7).
+- **"Looking":** `sync` defers a `tend_terminals` when `looking()` (the shown
+  terminals, and whether the window is in front) differs from `looking_at`,
+  which `tend_terminals` records.
+- **Reattach:** `src/terminal.rs` emits `TerminalEvent::Lost` on a lost stream or
+  a failed attach. The window tends again after `REATTACH_AFTER` (500 ms).
+- **Hidden tabs:** `HiddenFit::Seen` carries the time; `fit_hidden_tabs` runs in
+  render, settles after `HIDDEN_FIT_SETTLE` (500 ms) and returns whether it is
+  settling; render sets one timer. The block-bounds canvas requests a frame
+  when a block's size changes.
+- **Git branch:**
+  - `folder_info` also asks `--absolute-git-dir`;
+  - `FolderCheck` has `git_dir` and `stale` (it loses `at`);
+  - `watch_head` watches local git folders, and `head_changed` filters for the
+    folder's own `HEAD`;
+  - `recheck` drops the 60 s fallback.
+
+**Tests** (mac-laptop)
+- New:
+  - `first_of_takes_whichever_is_ready_and_prefers_the_left`, which includes an
+    event beating a wake sent at the same time;
+  - `only_the_watched_folders_own_head_counts`: `HEAD` counts; the folder itself
+    counts as refresh-all; `logs/HEAD`, a worktree's `HEAD` and a ref don't.
+- Changed:
+  - `a_folder_is_asked_again_only_when_its_answer_could_have_changed` now covers
+    `stale` instead of the timer;
+  - `hidden_tabs_follow` backdates the settle instead of calling twice.
+- `cargo test --locked -p herdr-app`: 738 + 8 passed, 0 failed.
+- clippy: no new warnings. Those in `src/terminal.rs` (189, 1148, 2584 before
+  the change) and in `src/window.rs` were there before.
+
+**Not tested by unit tests:**
+- the loop against a live core: an event applied without waiting 500 ms
+  (AC2's last item). It needs a core fixture with a subscription; to check in a
+  real window: an agent's status change shows within about 100 ms;
+- a checkout in another app updating the branch;
+- reattach after a lost stream.
+
+**Still per tick:** `poll()` (R5) still runs every 400 ms. It calls
+`flush_documents(false)`, which also covers model changes the event loop
+doesn't.
 
 ## Next
 

@@ -224,14 +224,24 @@ mod tests {
 /// The tab area and the cell size.
 type Geometry = (Size<Pixels>, Size<Pixels>);
 
-/// Whether hidden tabs fit the window: the geometry seen at the last tick, and
+/// Whether hidden tabs fit the window: the geometry first seen (and when), and
 /// whether they were sized for it.
 #[derive(Default)]
 pub(super) enum HiddenFit {
     #[default]
     Unknown,
-    Seen(Geometry),
+    Seen(Geometry, std::time::Instant),
     Done(Geometry),
+}
+
+impl HiddenFit {
+    /// Tests: as if the geometry had been seen `ago` earlier.
+    #[cfg(test)]
+    pub(super) fn backdate(&mut self, ago: std::time::Duration) {
+        if let HiddenFit::Seen(_, at) = self {
+            *at -= ago;
+        }
+    }
 }
 
 impl AppWindow {
@@ -290,19 +300,22 @@ impl AppWindow {
 
     /// Terminals in hidden tabs keep the size they last had on screen, so a tab shown
     /// after the window changed size draws its old screens, then jumps once the programs
-    /// redraw. Once the window settles (the same at two ticks), they are sized as their
-    /// panes would be, so the programs redraw out of sight.
-    pub(super) fn fit_hidden_tabs(&mut self, window: &Window, cx: &App) {
-        let Some((_, area)) = self.context_area() else { return };
+    /// redraw. Once the window settles (the same for `HIDDEN_FIT_SETTLE`), they are
+    /// sized as their panes would be, so the programs redraw out of sight. Called on
+    /// every window render; returns whether it's settling: look again after
+    /// `HIDDEN_FIT_SETTLE`.
+    pub(super) fn fit_hidden_tabs(&mut self, window: &Window, cx: &App) -> bool {
+        let Some((_, area)) = self.context_area() else { return false };
         // The app's cell: a change of the app's size re-fits them all.
         let cell = crate::terminal::cell_size(window);
         let now = (area, cell);
         match self.hidden_fit {
-            HiddenFit::Done(g) if g == now => return,
-            HiddenFit::Seen(g) if g == now => self.hidden_fit = HiddenFit::Done(now),
+            HiddenFit::Done(g) if g == now => return false,
+            HiddenFit::Seen(g, at) if g == now && at.elapsed() < super::HIDDEN_FIT_SETTLE => return true,
+            HiddenFit::Seen(g, _) if g == now => self.hidden_fit = HiddenFit::Done(now),
             _ => {
-                self.hidden_fit = HiddenFit::Seen(now);
-                return;
+                self.hidden_fit = HiddenFit::Seen(now, std::time::Instant::now());
+                return true;
             }
         }
         let scale = window.scale_factor();
@@ -317,5 +330,6 @@ impl AppWindow {
                 }
             }
         }
+        false
     }
 }

@@ -491,6 +491,11 @@ pub struct AppWindow {
     seen: BTreeSet<String>,
     bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     hidden_fit: pane_size::HiddenFit,
+    /// A look at the hidden tabs' size is due (`HIDDEN_FIT_SETTLE`).
+    hidden_fit_due: bool,
+    /// What tend_terminals last saw shown, and whether the window was in front:
+    /// agents' "looking" (alerts, done becoming idle) follows it.
+    looking_at: Option<(Vec<String>, bool)>,
     drag: Option<Drag>,
     written_layout: String,
     /// The shown layout as its file has it; `chrome` is this plus the clicks
@@ -523,6 +528,8 @@ pub struct AppWindow {
     cwds: HashMap<String, String>,
     /// When each terminal's repo and branch were last read, and what it was doing.
     folders_checked: HashMap<String, FolderCheck>,
+    /// Watches on repos' HEAD files, by git folder (`watch_head`).
+    head_watches: HashMap<String, gpui::Task<()>>,
     /// When Herdr started each terminal: a listing already in flight can't know them yet.
     born: RefCell<HashMap<String, Instant>>,
     /// Connection epoch: ignore replies from an old connection.
@@ -530,6 +537,8 @@ pub struct AppWindow {
     checking_closed: bool,
     checking_adoptions: HashSet<String>,
     documents_watching: bool,
+    /// Wakes the core-event task: a reconnect, or machines to ask for again.
+    core_wake: async_channel::Sender<()>,
     draining: bool,
     changing_terminals: HashSet<String>,
     /// Closed terminals stay excluded until kill completes and a listing drops them.
@@ -596,6 +605,7 @@ impl AppWindow {
         }
         mods::note_fonts(cx);
         let seen = std::fs::read_to_string(file("seen.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let (core_wake, core_woken) = async_channel::bounded::<()>(1);
         let mut w = AppWindow {
             core,
             runtime,
@@ -633,6 +643,8 @@ impl AppWindow {
             seen,
             bounds: Default::default(),
             hidden_fit: Default::default(),
+            hidden_fit_due: false,
+            looking_at: None,
             drag: None,
             written_layout: String::new(),
             file_chrome: default_layout("main"),
@@ -652,11 +664,13 @@ impl AppWindow {
             listed_once: false,
             cwds: HashMap::new(),
             folders_checked: HashMap::new(),
+            head_watches: HashMap::new(),
             born: RefCell::new(HashMap::new()),
             core_generation: 0,
             checking_closed: false,
             checking_adoptions: HashSet::new(),
             documents_watching: false,
+            core_wake,
             draining: false,
             changing_terminals: HashSet::new(),
             closing_terminals: HashMap::new(),
@@ -808,13 +822,18 @@ impl AppWindow {
         }));
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             // The terminals come from the core's events (a snapshot, then each
-            // change), not from listing them all every tick; machines, which
-            // send no events, are asked now and then.
+            // change), not from listing them all. The task sleeps until an event
+            // or a wake (`core_wake`: a reconnect, machines to ask again) comes;
+            // machines, which send no events of their own, are asked after each
+            // batch that changed terminals or documents (a remote reconnect is a
+            // `missed`, then its terminals again).
             let mut subscription = None;
             let mut subscribed_generation = u64::MAX;
             let mut event_lines = crate::hc::EventLines::default();
             let mut known_machines = Value::Null;
-            let (mut tick, mut relist) = (0u64, false);
+            let mut relist = false;
+            // A subscribe that failed is tried again after this, doubling to 30 s.
+            let mut retry = SUBSCRIBE_RETRY_FIRST;
             loop {
                 let Ok((core, generation)) = this.update(cx, |this, _| {
                     (this.core.clone(), this.core_generation)
@@ -835,7 +854,7 @@ impl AppWindow {
                         event_lines = crate::hc::EventLines::new(&snapshot);
                         (channel, events)
                     });
-                    (tick, relist) = (0, true);
+                    relist = true;
                     if this.update_in(cx, |this, window, cx| {
                         if generation != this.core_generation { return; }
                         this.documents.entry(String::new()).or_default().connection(true, None, None);
@@ -843,37 +862,60 @@ impl AppWindow {
                         this.sync(window, cx);
                     }).is_err() { break; }
                 }
-                let ask_machines = tick.is_multiple_of(5);
-                tick += 1;
                 let relisting = std::mem::take(&mut relist);
-                let (sub, machines, refresh, listed, lines, machine_names) = cx.background_executor().spawn(async move {
+                let woken = core_woken.clone();
+                let executor = cx.background_executor().clone();
+                let (sub, machines, refresh, listed, lines, machine_names, failed) = cx.background_executor().spawn(async move {
                     // The local stream forwards remote doc events too.
                     let mut sub = subscription;
-                    let (mut refresh, mut terminals) = (false, relisting);
+                    let (mut refresh, mut terminals, mut ask) = (false, relisting, relisting);
                     if sub.is_none() && let Ok((channel, events, snapshot)) = core.subscribe() {
                         event_lines = crate::hc::EventLines::new(&snapshot);
                         sub = Some((channel, events));
-                        (refresh, terminals) = (true, true);
+                        (refresh, terminals, ask) = (true, true, true);
                     }
                     let mut closed = false;
-                    if let Some((channel, events)) = &sub {
-                        while let Ok(event) = events.try_recv() {
-                            if let crate::hc::Stream::Data(bytes) = event {
-                                let pushed = event_lines.push(&bytes);
-                                refresh |= pushed.docs;
-                                terminals |= pushed.terminals;
-                                core.credit(*channel, bytes.len());
-                            } else { (refresh, closed) = (true, true); }
+                    match &sub {
+                        // Nothing new to apply yet: wait for the next event or a wake,
+                        // then take what else comes within one frame, as one batch.
+                        Some((channel, events)) => {
+                            let first = if terminals { None } else {
+                                match first_of(events.recv(), woken.recv()).await {
+                                    Either::Left(event) => Some(event),
+                                    Either::Right(_) => { ask = true; None }
+                                }
+                            };
+                            if first.is_some() {
+                                executor.timer(EVENT_BATCH).await;
+                            }
+                            let mut apply = |event: Result<crate::hc::Stream, async_channel::RecvError>| match event {
+                                Ok(crate::hc::Stream::Data(bytes)) => {
+                                    let pushed = event_lines.push(&bytes);
+                                    refresh |= pushed.docs;
+                                    terminals |= pushed.terminals;
+                                    core.credit(*channel, bytes.len());
+                                }
+                                _ => (refresh, closed) = (true, true),
+                            };
+                            if let Some(event) = first { apply(event); }
+                            while let Ok(event) = events.try_recv() { apply(Ok(event)); }
+                        }
+                        // Not subscribed (the core is down or refused): try again later,
+                        // or at once when a reconnect wakes the task.
+                        None => {
+                            let _ = first_of(executor.timer(retry), woken.recv()).await;
                         }
                     }
                     // A stream that ended is subscribed to again, with a fresh snapshot.
                     if closed { sub = None; }
-                    let machines = if ask_machines || terminals { core.call("machine.list", json!({})).ok() } else { None };
+                    let machines = if ask || terminals || refresh { core.call("machine.list", json!({})).ok() } else { None };
                     let machines_changed = machines.as_ref().is_some_and(|m| m != &known_machines);
                     if let Some(m) = &machines { known_machines = m.clone(); }
                     let listed = (terminals || machines_changed).then(|| event_lines.live_for(&core.hello, &known_machines));
-                    (sub, machines, refresh, listed, event_lines, known_machines)
+                    let failed = sub.is_none();
+                    (sub, machines, refresh, listed, event_lines, known_machines, failed)
                 }).await;
+                retry = if failed { (retry * 2).min(SUBSCRIBE_RETRY_MAX) } else { SUBSCRIBE_RETRY_FIRST };
                 let watching = sub.is_some();
                 subscription = sub;
                 event_lines = lines;
@@ -896,10 +938,8 @@ impl AppWindow {
                         None => this.tend_terminals(false, window, cx),
                     }
                     if changed { this.sync(window, cx); }
-                    this.fit_hidden_tabs(window, cx);
                     this.flush_documents(refresh, window, cx);
                 }).is_err() { break; }
-                cx.background_executor().timer(Duration::from_millis(500)).await;
             }
         }));
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
@@ -1027,6 +1067,7 @@ impl AppWindow {
         }
         Self::note_core(&core);
         self.core = core.clone();
+        let _ = self.core_wake.try_send(());
         self.publish(cx);
         for t in self.terms.values() {
             t.view.update(cx, |v, cx| v.reattach(core.clone(), cx));
@@ -1753,6 +1794,15 @@ impl AppWindow {
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.enroll_link_handlers();
+        // Other terminals shown, or the window came to the front or left it: what
+        // the person looks at changed, so agents' alerts and seen state follow.
+        if self.looking_at.as_ref() != Some(&self.looking()) {
+            cx.defer_in(window, |this, window, cx| {
+                if this.looking_at.as_ref() != Some(&this.looking()) {
+                    this.tend_terminals(false, window, cx);
+                }
+            });
+        }
         if self.option_projection_dirty {
             let look = self.shown_chrome().look.clone();
             self.refresh_option_projection();
@@ -1822,6 +1872,14 @@ impl AppWindow {
                 }
                 TerminalEvent::SelectionChanged => this.publish_selection(&addr, window, cx),
                 TerminalEvent::Ended => this.terminal_ended(&block, window, cx),
+                // A lost stream is attached again once tend_terminals sees its
+                // terminal still live; a loss on that attach comes back here.
+                TerminalEvent::Lost => {
+                    cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(REATTACH_AFTER).await;
+                        let _ = this.update_in(cx, |this, window, cx| this.tend_terminals(false, window, cx));
+                    }).detach();
+                }
                 TerminalEvent::ContextMenu(at) => {
                     this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), window, cx)
                 }
@@ -2580,7 +2638,15 @@ impl AppWindow {
     /// (a layout that arrived late can place one now), what they mean now (a
     /// finished agent you're looking at is no longer news), their folders, their
     /// streams. `listed`: the list itself changed.
+    /// The terminals shown, sorted, and whether the window is in front.
+    fn looking(&self) -> (Vec<String>, bool) {
+        let mut shown = self.visible_addresses();
+        shown.sort();
+        (shown, self.window_active)
+    }
+
     fn tend_terminals(&mut self, listed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.looking_at = Some(self.looking());
         // Place newly labeled terminals first: one that is blocked on its first
         // listing is ours, and must ring.
         let mut changed = self.reconcile(window, cx);
@@ -2760,6 +2826,31 @@ impl AppWindow {
         });
     }
 
+    /// Watches a git folder's HEAD: a checkout or switch made outside Herdr marks
+    /// the folders in that repo to be asked again. Once per git folder.
+    fn watch_head(&mut self, dir: String, cx: &mut Context<Self>) {
+        if self.head_watches.contains_key(&dir) {
+            return;
+        }
+        let watched = dir.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let root = std::path::Path::new(&watched).canonicalize().ok();
+            loop {
+                let Ok(paths) = crate::files::next_change(watched.clone()).await else { break };
+                if !paths.iter().any(|p| head_changed(std::path::Path::new(p), root.as_deref())) {
+                    continue;
+                }
+                let Ok(()) = this.update(cx, |this, cx| {
+                    for check in this.folders_checked.values_mut().filter(|c| c.git_dir.as_deref() == Some(watched.as_str())) {
+                        check.stale = true;
+                    }
+                    this.track_folders(cx);
+                }) else { break };
+            }
+        });
+        self.head_watches.insert(dir, task);
+    }
+
     /// Reads each terminal's live folder, and its repo and branch for mods.
     fn track_folders(&mut self, cx: &mut Context<Self>) {
         let home = mods::home().to_string_lossy().into_owned();
@@ -2778,11 +2869,12 @@ impl AppWindow {
             let Some(cwd) = cwd else { continue };
             let busy = busy(rec);
             let last = self.folders_checked.get_mut(addr);
-            if recheck(last.as_deref(), &cwd, busy, self.window_active) {
+            if recheck(last.as_deref(), &cwd, busy) {
                 moved |= self.cwds.get(addr) != Some(&cwd);
                 self.cwds.insert(addr.clone(), cwd.clone());
                 let repo = last.as_ref().is_none_or(|l| l.cwd != cwd || l.repo); // until git says otherwise
-                self.folders_checked.insert(addr.clone(), FolderCheck { at: Instant::now(), cwd: cwd.clone(), busy, repo });
+                let git_dir = last.as_ref().filter(|l| l.cwd == cwd).and_then(|l| l.git_dir.clone());
+                self.folders_checked.insert(addr.clone(), FolderCheck { cwd: cwd.clone(), busy, repo, git_dir, stale: false });
                 // Another machine's terminal (`vps/t7`): git runs there.
                 todo.entry((addr.split_once('/').map(|(m, _)| m.to_owned()), cwd)).or_insert_with(Vec::new).push(addr.clone());
             } else if let Some(last) = last {
@@ -2790,6 +2882,9 @@ impl AppWindow {
             }
         }
         self.folders_checked.retain(|a, _| self.live.contains_key(a));
+        // A HEAD no terminal's folder is in any more stops being watched.
+        let dirs: HashSet<&String> = self.folders_checked.values().filter_map(|c| c.git_dir.as_ref()).collect();
+        self.head_watches.retain(|d, _| dirs.contains(d));
         // Refresh unnamed spaces when a terminal moves.
         if moved {
             self.save();
@@ -2799,18 +2894,24 @@ impl AppWindow {
             let home = home.clone();
             cx.spawn(async move |this, cx| {
                 let asked = cwd.clone();
-                let (info, repo) = cx.background_executor().spawn(async move { folder_info(&asked, &home, on.as_deref()) }).await;
+                let local = on.is_none() && crate::wsl::active().is_none();
+                let (info, repo, git_dir) = cx.background_executor().spawn(async move { folder_info(&asked, &home, on.as_deref()) }).await;
+                let git_dir = git_dir.filter(|_| local);
                 let _ = this.update(cx, |this, cx| {
                     let mut changed = false;
                     // Not one that moved on meanwhile: its own answer is coming.
                     for addr in addrs.into_iter().filter(|a| this.cwds.get(a) == Some(&cwd)) {
                         if let Some(check) = this.folders_checked.get_mut(&addr) {
                             check.repo = repo;
+                            check.git_dir = git_dir.clone();
                         }
                         if this.model.folder_info.get(&addr) != Some(&info) {
                             this.model.folder_info.insert(addr, info.clone());
                             changed = true;
                         }
+                    }
+                    if let Some(dir) = git_dir {
+                        this.watch_head(dir, cx);
                     }
                     if changed {
                         this.publish(cx);
@@ -5148,7 +5249,13 @@ impl AppWindow {
         let mut el = div().relative().overflow_hidden().size_full().flex();
         let bounds_map = self.bounds.clone();
         let id = n.id.clone();
-        el = el.child(canvas(move |b, _, _| { bounds_map.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size_full());
+        el = el.child(canvas(move |b, window, _| {
+            // A block that changed size draws once more, so render sees it (hidden
+            // tabs are sized from these: fit_hidden_tabs).
+            if bounds_map.borrow_mut().insert(id, b).is_some_and(|old| old.size != b.size) {
+                window.request_animation_frame();
+            }
+        }, |_, _, _, _| {}).absolute().size_full());
         el = apply_look(el, n, focused.contains(&n.id));
         if let Some(cover) = scope.active()
             && corners::conflicting_look(n)
@@ -5892,16 +5999,47 @@ fn overlay_layout(mut n: Node, overlay: &str) -> Node {
 
 /// What a terminal's folder last said about its repo, and what ran there then.
 struct FolderCheck {
-    at: Instant,
     cwd: String,
     busy: bool,
     /// A repo, or git couldn't say (a machine unreachable): worth a look again.
     repo: bool,
+    /// The repo's git folder (here, not on another machine or in WSL): its HEAD is
+    /// watched, so a checkout made outside Herdr shows.
+    git_dir: Option<String>,
+    /// Its HEAD changed since: ask again.
+    stale: bool,
 }
 
-/// Changes made outside Herdr (a commit in another app): looked for this often,
-/// in repos, while the window is in front.
-const FOLDER_FALLBACK: Duration = Duration::from_secs(60);
+/// Core events that arrive together (a burst) are applied as one batch: the
+/// first one waits this long for the rest.
+const EVENT_BATCH: Duration = Duration::from_millis(16);
+/// A terminal whose stream was lost is attached again after this.
+const REATTACH_AFTER: Duration = Duration::from_millis(500);
+/// The window's size counts as settled when it is the same this long apart.
+const HIDDEN_FIT_SETTLE: Duration = Duration::from_millis(500);
+/// A failed subscribe is tried again after this, doubling up to the max.
+const SUBSCRIBE_RETRY_FIRST: Duration = Duration::from_millis(500);
+const SUBSCRIBE_RETRY_MAX: Duration = Duration::from_secs(30);
+
+enum Either<L, R> {
+    Left(L),
+    Right(R),
+}
+
+/// Whichever of two futures finishes first (the left one when both are ready).
+async fn first_of<L: std::future::Future, R: std::future::Future>(left: L, right: R) -> Either<L::Output, R::Output> {
+    let (mut left, mut right) = (std::pin::pin!(left), std::pin::pin!(right));
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(v) = left.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Either::Left(v));
+        }
+        if let std::task::Poll::Ready(v) = right.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Either::Right(v));
+        }
+        std::task::Poll::Pending
+    }).await
+}
+
 
 /// An agent working, or a program other than the shell in front (an agent
 /// between turns isn't, even started from a shell).
@@ -5913,9 +6051,16 @@ fn busy(rec: &Value) -> bool {
 /// Whether to ask a terminal's folder for its repo and branch again: only when
 /// the answer could have changed. It moved, a command or an agent's turn just
 /// ended there (a checkout, a commit), or a repo's fallback is due.
-fn recheck(last: Option<&FolderCheck>, cwd: &str, busy: bool, active: bool) -> bool {
+fn recheck(last: Option<&FolderCheck>, cwd: &str, busy: bool) -> bool {
     let Some(last) = last else { return true };
-    last.cwd != cwd || (last.busy && !busy) || (active && last.repo && last.at.elapsed() > FOLDER_FALLBACK)
+    last.cwd != cwd || (last.busy && !busy) || last.stale
+}
+
+/// Whether a changed path is the HEAD at the top of the watched git folder (not a
+/// reflog's `logs/HEAD`, nor a linked worktree's), or the whole folder.
+fn head_changed(path: &std::path::Path, root: Option<&std::path::Path>) -> bool {
+    let Some(root) = root else { return true };
+    path == root || (path.file_name().is_some_and(|n| n == "HEAD") && path.parent() == Some(root))
 }
 
 /// Set once the app starts quitting, the OS ending the session included: the
@@ -5924,12 +6069,12 @@ pub static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 
 /// The repo a folder is in (a worktree counts as its main checkout's), else the
 /// folder itself, and the branch; and whether it is a repo (or git couldn't say).
-fn folder_info(cwd: &str, home: &str, on: Option<&str>) -> (model::FolderInfo, bool) {
+fn folder_info(cwd: &str, home: &str, on: Option<&str>) -> (model::FolderInfo, bool, Option<String>) {
     let none = model::FolderInfo { top: cwd.into(), branch: None };
     if on.is_none() && cwd == home {
-        return (none, false);
+        return (none, false, None);
     }
-    let args = ["-C", cwd, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"].map(str::to_owned);
+    let args = ["-C", cwd, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--abbrev-ref", "HEAD"].map(str::to_owned);
     let ran = match on {
         Some(m) => mods::run_remote(m, "git", &args, None).ok().map(|(code, out, err)| (code == 0, out, err)),
         None if crate::wsl::active().is_some() => crate::wsl::command("git", None).args(&args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
@@ -5939,12 +6084,12 @@ fn folder_info(cwd: &str, home: &str, on: Option<&str>) -> (model::FolderInfo, b
         // Only git's own "no" means no repo; a failed run, a repo without commits
         // or one git won't read are asked again.
         let no = ran.is_some_and(|(_, _, err)| String::from_utf8_lossy(&err).to_lowercase().contains("not a git repository"));
-        return (none, !no);
+        return (none, !no, None);
     };
     let out: Vec<String> = String::from_utf8_lossy(&out).lines().map(str::to_owned).collect();
-    let [top, head] = out.as_slice() else { return (none, true) };
+    let [top, git_dir, head] = out.as_slice() else { return (none, true, None) };
     let branch = (head != "HEAD").then(|| head.clone());
-    (model::FolderInfo { top: top.clone(), branch }, true)
+    (model::FolderInfo { top: top.clone(), branch }, true, Some(git_dir.clone()))
 }
 
 fn terminal_block<'a>(chrome: &'a Node, focused: Option<&str>) -> Option<&'a Node> {
@@ -6343,6 +6488,17 @@ impl Render for AppWindow {
         // Mods can reorder agents without a window command.
         if self.shows_agent() {
             self.sync_terminal_padding(cx);
+        }
+        // Hidden tabs are sized once the window has stayed the same size a while.
+        if self.fit_hidden_tabs(window, cx) && !self.hidden_fit_due {
+            self.hidden_fit_due = true;
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(HIDDEN_FIT_SETTLE).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.hidden_fit_due = false;
+                    cx.notify();
+                });
+            }).detach();
         }
         let focused = self.focused_path(window, cx);
         let mut rendered_dividers = HashSet::new();
@@ -10106,18 +10262,52 @@ export default class Probe extends View { render() { return div().child("probe")
 
     #[test]
     fn a_folder_is_asked_again_only_when_its_answer_could_have_changed() {
-        use super::{FOLDER_FALLBACK, FolderCheck, recheck};
-        use std::time::{Duration, Instant};
-        let checked = |busy, repo, ago: Duration| FolderCheck { at: Instant::now() - ago, cwd: "/src".into(), busy, repo };
-        let (now, later) = (Duration::ZERO, FOLDER_FALLBACK + Duration::from_secs(1));
-        assert!(recheck(None, "/src", false, false), "never asked");
-        assert!(!recheck(Some(&checked(false, true, now)), "/src", false, true), "nothing happened");
-        assert!(recheck(Some(&checked(false, true, now)), "/elsewhere", false, false), "it moved");
-        assert!(recheck(Some(&checked(true, true, now)), "/src", false, false), "a command or turn ended");
-        assert!(!recheck(Some(&checked(false, true, now)), "/src", true, true), "one started");
-        assert!(recheck(Some(&checked(false, true, later)), "/src", false, true), "a repo, a minute on, in front");
-        assert!(!recheck(Some(&checked(false, true, later)), "/src", false, false), "not while the window is behind");
-        assert!(!recheck(Some(&checked(false, false, later)), "/src", false, true), "not a repo: never on a timer");
+        use super::{FolderCheck, recheck};
+        let checked = |busy, stale| FolderCheck { cwd: "/src".into(), busy, repo: true, git_dir: Some("/src/.git".into()), stale };
+        assert!(recheck(None, "/src", false), "never asked");
+        assert!(!recheck(Some(&checked(false, false)), "/src", false), "nothing happened");
+        assert!(recheck(Some(&checked(false, false)), "/elsewhere", false), "it moved");
+        assert!(recheck(Some(&checked(true, false)), "/src", false), "a command or turn ended");
+        assert!(!recheck(Some(&checked(false, false)), "/src", true), "one started");
+        assert!(recheck(Some(&checked(false, true)), "/src", false), "its HEAD changed");
+    }
+
+    #[test]
+    fn first_of_takes_whichever_is_ready_and_prefers_the_left() {
+        use super::{Either, first_of};
+        assert!(matches!(futures_executor_block_on(first_of(std::future::ready(1), std::future::pending::<()>())), Either::Left(1)));
+        assert!(matches!(futures_executor_block_on(first_of(std::future::pending::<()>(), std::future::ready(2))), Either::Right(2)));
+        assert!(matches!(futures_executor_block_on(first_of(std::future::ready(1), std::future::ready(2))), Either::Left(1)));
+        // A channel event wins over a wake sent at the same time.
+        let (tx, rx) = async_channel::unbounded::<u8>();
+        let (wake, woken) = async_channel::bounded::<()>(1);
+        tx.try_send(7).unwrap();
+        wake.try_send(()).unwrap();
+        assert!(matches!(futures_executor_block_on(first_of(rx.recv(), woken.recv())), Either::Left(Ok(7))));
+        assert!(matches!(futures_executor_block_on(first_of(rx.recv(), woken.recv())), Either::Right(Ok(()))));
+    }
+
+    /// Polls a future that is ready without waking (these tests only).
+    fn futures_executor_block_on<F: std::future::Future>(f: F) -> F::Output {
+        let mut f = std::pin::pin!(f);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match f.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(v) => v,
+            std::task::Poll::Pending => panic!("not ready"),
+        }
+    }
+
+    #[test]
+    fn only_the_watched_folders_own_head_counts() {
+        use super::head_changed;
+        use std::path::Path;
+        let root = Path::new("/r/.git");
+        assert!(head_changed(Path::new("/r/.git/HEAD"), Some(root)), "a checkout");
+        assert!(head_changed(root, Some(root)), "the whole folder: refresh");
+        assert!(!head_changed(Path::new("/r/.git/logs/HEAD"), Some(root)), "a commit's reflog");
+        assert!(!head_changed(Path::new("/r/.git/worktrees/w/HEAD"), Some(root)), "another worktree");
+        assert!(!head_changed(Path::new("/r/.git/refs/heads/main"), Some(root)), "a commit");
+        assert!(head_changed(Path::new("/x"), None), "a folder that couldn't be resolved: ask");
     }
 
     #[test]

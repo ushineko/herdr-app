@@ -109,6 +109,9 @@ pub enum TerminalEvent {
     ScrollChanged,
     /// The program ended.
     Ended,
+    /// The stream to the core was lost (the program may still run): attach again
+    /// after a moment.
+    Lost,
     /// Right-click where the program doesn't take the mouse: the pane menu.
     ContextMenu(Point<Pixels>),
     /// Something the person asked for failed: an error toast.
@@ -600,6 +603,7 @@ impl TerminalView {
             // Gone for good (removed, finished, unknown) versus a connection problem.
             Err(e) if crate::hc::error_kind(&e) == Some("unavailable") || format!("{e:#}").contains("lost the core") || format!("{e:#}").contains("no reply") => {
                 self.lost = true;
+                cx.emit(TerminalEvent::Lost);
                 None
             }
             // It ended between being listed and being attached: its pane goes,
@@ -714,6 +718,7 @@ impl TerminalView {
                     Stream::Closed(why) if why["reason"] == "size_control_lost" => {
                         g.channel = None;
                         self.lost = true;
+                        cx.emit(TerminalEvent::Lost);
                         cx.notify();
                         return false;
                     }
@@ -725,6 +730,7 @@ impl TerminalView {
                     Stream::Lost => {
                         g.channel = None;
                         self.lost = true;
+                        cx.emit(TerminalEvent::Lost);
                         cx.notify();
                         return false;
                     }

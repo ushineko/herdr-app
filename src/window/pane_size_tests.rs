@@ -196,10 +196,10 @@ fn hidden_tabs_follow(cx: &mut gpui::TestAppContext) {
     let before = dims(cx);
     cx.simulate_resize(size(px(1400.0), px(900.0)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    // The first tick after a change waits for the window to settle; the second sizes them.
+    // A look right after a change waits for the window to settle; one once it has sizes them.
     view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
-    assert_eq!(dims(cx), before, "a tick right after a change must leave hidden tabs alone");
-    view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
+    assert_eq!(dims(cx), before, "a look right after a change must leave hidden tabs alone");
+    view.update_in(cx, |this, window, cx| { this.hidden_fit.backdate(super::HIDDEN_FIT_SETTLE); this.fit_hidden_tabs(window, cx) });
     let fitted = dims(cx);
     eprintln!("hidden tab: {before:?} before the window grew, {fitted:?} once it settled");
     assert_ne!(fitted, before, "a settled window must size the hidden tab's terminals");
@@ -223,8 +223,8 @@ fn hidden_tabs_follow(cx: &mut gpui::TestAppContext) {
     assert_eq!(dims(cx), fitted);
     cx.update(|window, cx| window.draw(cx).clear(cx));
     view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
-    assert_eq!(dims(cx), fitted, "the first measured tick must wait");
-    view.update_in(cx, |this, window, cx| this.fit_hidden_tabs(window, cx));
+    assert_eq!(dims(cx), fitted, "the first measured look must wait");
+    view.update_in(cx, |this, window, cx| { this.hidden_fit.backdate(super::HIDDEN_FIT_SETTLE); this.fit_hidden_tabs(window, cx) });
     let with_gap = dims(cx);
     assert!(with_gap.iter().zip(fitted).all(|(after, before)| after.0 < before.0 && after.1 == before.1));
     // Shown, the panes draw with the size they were given: nothing changes.
