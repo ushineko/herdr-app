@@ -1505,7 +1505,10 @@ All of it is in `herdr.d.ts`. In short:
 - `notify({ ..., action: { name, args } })`: the toast runs the command when clicked.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
   sees it; setting re-renders all), `nextCommand()` (key commands for this
-  mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`).
+  mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`),
+  `nextChange()` (resolves with the keys this copy has read that changed, such as `"panes"`,
+  `"focused"`, `"terminals"`, `"window"` or `"shared"`, even while it isn't drawn: wait on it
+  instead of polling with a timer; `cancel()` stops it).
 
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,

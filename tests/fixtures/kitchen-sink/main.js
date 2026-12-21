@@ -143,6 +143,7 @@ import {
   setShared,
   nextCommand,
   watchFolder,
+  nextChange,
 } from "herdr";
 
 class ChildCard extends View {
@@ -479,6 +480,9 @@ export default class KitchenSink extends View {
 
     this.watch = watchFolder("/fixture/project");
     this.watch.cancel();
+
+    this.changes = nextChange();
+    this.changes.cancel();
 
     this.asyncTask = cx.spawn(async (acx) => {
       await acx.sleep(1);

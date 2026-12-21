@@ -75,11 +75,15 @@ What the host already does (read at HEAD 3de028e):
     has a view and is watched like a local one. R0 verifies this. The mod then shows that
     it can't follow that terminal; no fallback poll.
 - **R2. `nextChange(): Promise<string[]>`.** Resolves with the snapshot keys
-  (`"panes"`, `"focused"`, `"terminals"`, `"window"`, `"shared"`, …) whose
-  revision moved since the copy last read them, or since its last
-  `nextChange()`. It is woken from `publish_changed`, and from `setShared` for
-  `"shared"`. It works for copies that aren't drawn. It can be cancelled, and is
-  cancelled when the copy closes.
+  (`"panes"`, `"focused"`, `"terminals"`, `"window"`, `"shared"`, …) that the
+  copy has read and whose revision moved since its last `nextChange()`, or since
+  it first read them. A change while no call waits is returned at once by the
+  next call. It is woken from every revision bump (`bump`, which
+  `publish_changed`, the pane scroll and program-background bumps use), and from
+  `setShared` for `"shared"`. Its revisions are kept apart from render's, so
+  neither consumes the other's change. It works for copies that aren't drawn. It
+  can be cancelled, and is cancelled when the copy closes. Calls pending at once
+  in one copy resolve with the same keys. Done 2026-12-21.
 - **R3. `readTerminal(address, { lines? })`.** The `terminal.read` RPC made
   inside the app (`Core::call`, `src/hc.rs` ~504) on the background executor, in
   place of the `hc read` subprocess. Same result shape as `hc read`'s stdout.

@@ -394,6 +394,18 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         );
     }
 
+    {
+        let state = state.clone();
+        module = module.cancellable_async_function(
+            "nextChange",
+            HostValue::Array(vec![]),
+            move |_| {
+                state.borrow_mut().called.insert("nextChange".into());
+                Ok(std::future::pending::<herdr_shell::HostResult>())
+            },
+        );
+    }
+
     module
 }
 

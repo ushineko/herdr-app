@@ -551,6 +551,24 @@ export function setShared(key: string, value: unknown): null;
 export function nextCommand(): Promise<string>;
 
 /**
+ * Waits for the next change to what this copy has read: resolves with the keys that
+ * moved ("panes", "focused", "terminals", "window", "spaces", "shared", …) since its
+ * last nextChange(), or since it first read them; at once if some already have.
+ * Works when the copy isn't drawn (render runs only when it is). Keys the copy never
+ * read don't wake it. Calls pending at once in one copy resolve with the same keys.
+ * Call cancel() on the returned promise to stop waiting (it resolves with []).
+ * Closing the copy cancels it.
+ *   cx.spawn(async (cx) => { for (;;) { const keys = await nextChange(); this.react(keys); cx.notify(); } });
+ */
+export function nextChange(): ChangeWait;
+
+/** One pending nextChange(). */
+export interface ChangeWait extends Promise<string[]> {
+  /** Resolves with [] and stops waiting. Safe to call again or after settlement. */
+  cancel(): void;
+}
+
+/**
  * Waits for changes under a folder and returns absolute paths in batches.
  * On Linux, Git-ignored directories and Git's object database are skipped; trees
  * above 4096 non-ignored directories reject the watch, so use a timer fallback.

@@ -1,6 +1,6 @@
 # Validation report — spec 005, event-driven mod host
 
-Status: in progress. R0 done (2026-12-21); R1–R7 not started.
+Status: in progress. R0 and R2 done (2026-12-21); R1, R3–R7 not started.
 
 ## R0 — baseline (mac-laptop, fork 0.1.20-ushineko.2)
 
@@ -69,6 +69,48 @@ With no tick, each of these needs a trigger:
 - the rest: model change.
 
 **Open:** whether `tell_term` or `track_folders` depend on time.
+
+## R2 — `nextChange()` (2026-12-21)
+
+**Changes**
+- `src/mods.rs`:
+  - one `bump(key)` for every revision bump, which wakes waiting `nextChange()` calls;
+  - `LiveReads` keeps a second revision map for `nextChange()`, apart from render's;
+  - `take_changes`, `wake_changes` and `next_change`;
+  - `shared()` records a read of `"shared"`, and `set_shared` bumps it;
+  - the host export is `cancellable_async_function("nextChange", [])`.
+- `defaults/herdr.d.ts` and `api/herdr.d.ts` (regenerated with `just api-update`),
+  and `defaults/AGENTS.md`.
+- Test stubs: `src/mods/render_tests.rs`, `tests/kitchen_sink.rs` and the
+  kitchen-sink fixture.
+
+**Tests** (mac-laptop, Rust 1.97, Zig 0.16.0)
+
+New tests in `mods::tests`:
+- `next_change_resolves_on_read_keys_only`: an unread key and an equal publish
+  don't wake it; a read key does; a change is returned at once when no call is
+  waiting; two pending calls get the same keys; a cancelled call is reclaimed.
+- `next_change_does_not_steal_a_pending_render`.
+- `next_change_wakes_on_shared_after_shared_was_read`.
+
+Results:
+- `cargo test --locked -p herdr-app`: 733 + 8 passed, 0 failed.
+- `cargo test --locked -p herdr-shell`: one failure, which is not caused by this change:
+  `tests::render::a_readonly_script_editor_remains_selectable` also fails with
+  this change stashed (run twice).
+- `cargo clippy -p herdr-app`: no warnings in `src/mods.rs`.
+- linux-desktop and win-vm: not run yet.
+
+**Security:** no new dependencies; no input from outside the process is
+parsed; no secrets.
+
+**Not yet seen in a real window.** That needs this build installed, which
+restarts Herdr.
+
+**Known:** `"panes"` also moves on a pane's scroll metrics
+(`TerminalEvent::ScrollChanged` → `panes_scrolled`), so a copy that has read
+`panes()` wakes when a terminal it shows scrolls. Render already re-runs on it
+today. A mod that only needs focus can read `focused()` instead.
 
 ## Next
 
