@@ -1508,8 +1508,8 @@ All of it is in `herdr.d.ts`. In short:
   mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`),
   `nextChange()` (resolves with the keys this copy has read that changed, such as `"panes"`,
   `"focused"`, `"terminals"`, `"window"` or `"shared"`, even while it isn't drawn: wait on it
-  instead of polling with a timer; `cancel()` stops it), `watchTerminal(address)` (resolves on
-  the terminal's next output, shown or not, at most every 150 ms; read it with `terminalRows`;
+  instead of polling with a timer; `cancel()` stops it), `watchTerminal(address)` (resolves when
+  the text on the terminal's screen changes, shown or not, at most every 150 ms; read it with `terminalRows`;
   rejects when no pane here holds it), `readTerminal(address, { lines })` (`hc read` with no
   process: `{ text, complete, how, why }`).
 

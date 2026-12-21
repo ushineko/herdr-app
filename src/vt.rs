@@ -1418,6 +1418,23 @@ impl Vt {
         self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, 0, y).is_some_and(|r| row_wraps(&r))
     }
 
+    /// A hash of the text on screen (the rows in view, not history): what
+    /// `watchTerminal` compares, so output that redraws the same text (a cursor,
+    /// a status line rewritten as it was) wakes no one.
+    pub fn screen_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let rows = u64::from(self.rows);
+        let total = self.scrollbar().total;
+        let mut h = std::hash::DefaultHasher::new();
+        for row in self.text_rows(total.saturating_sub(rows), rows).rows {
+            for cell in row.cells {
+                cell.text.hash(&mut h);
+            }
+            row.wrapped.hash(&mut h);
+        }
+        h.finish()
+    }
+
     pub fn text_rows(&self, from: u64, count: u64) -> TextRows {
         let total = self.scrollbar().total;
         let end = total.min(from.saturating_add(count.min(MAX_TERMINAL_ROWS)));

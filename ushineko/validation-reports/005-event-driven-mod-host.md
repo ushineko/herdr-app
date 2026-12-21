@@ -271,6 +271,21 @@ event or until a known time:
 - New test: `next_change_waits_on_the_keys_named_only`.
 - `cargo test --locked -p herdr-app`: 739 + 8 passed.
 
+## R1 follow-up: wake on changed text only (2026-12-21, for spec 039)
+
+- **Why:** measured with ushi-naruse moved onto the new APIs. Idle agents' terminals
+  print all the time without changing their text, and the chats re-read their
+  screens about 15 times a second.
+- **Change:** `Vt::screen_signature` / `TerminalView::screen_signature` hash the
+  rows in view. Each `TermWatch` keeps the hash from its copy's last wake (`seen`,
+  set when the watch is first made), and `wake` drops output that leaves it the
+  same. The hash is asked lazily, once per wake decision for all of a terminal's
+  watchers (`once`).
+- **New test:** `watch_terminal_ignores_output_that_leaves_the_screen_as_it_was`.
+  The other watch tests take a "fresh" signature.
+- `cargo test --locked -p herdr-app`: 740 + 8 passed. clippy: none in
+  `src/mods.rs`; the `src/vt.rs` warnings were there before.
+
 ## Next
 
 R2 `nextChange()` first, the smallest piece. Then R1 `watchTerminal`, R3

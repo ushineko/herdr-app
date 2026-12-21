@@ -565,11 +565,13 @@ export function nextCommand(): Promise<string>;
 export function nextChange(keys?: string[]): ChangeWait;
 
 /**
- * Waits for a terminal's next output: resolves (with null) once bytes arrive or it
- * resizes, at once if some came since this copy's last wake for it. Shown or not
- * (a hidden tab's terminal too). At most one wake per 150 ms per terminal: output
- * in between is delivered at the end of the interval, not dropped. It says that
- * something arrived, not what: read it with terminalRows and compare.
+ * Waits for a terminal's screen to change: resolves (with null) once output (bytes,
+ * a resize) leaves different text on screen than at this copy's last wake, at once
+ * if that happened since. Output that redraws the same text (a cursor, a status line
+ * rewritten as it was) doesn't wake it. Shown or not (a hidden tab's terminal too).
+ * At most one wake per 150 ms per terminal: a change in between is delivered at the
+ * end of the interval, not dropped. It says that the text changed, not how: read it
+ * with terminalRows or readTerminal.
  * Rejects when no pane of this window holds the terminal (remote terminals in a
  * pane here are fine). Call cancel() to stop waiting (it resolves with null).
  * Closing the copy cancels it.

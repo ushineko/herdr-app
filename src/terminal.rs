@@ -1315,6 +1315,11 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// See `Vt::screen_signature`.
+    pub fn screen_signature(&self) -> u64 {
+        self.grid.borrow().vt.screen_signature()
+    }
+
     pub fn text_rows(&self, from: u64, count: u64) -> vt::TextRows {
         self.grid.borrow().vt.text_rows(from, count)
     }

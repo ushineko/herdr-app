@@ -67,6 +67,12 @@ What the host already does (read at HEAD 3de028e):
   - **Rate:** at most one wake per waiter per 150 ms (`WATCH_INTERVAL`), so a
     spinner can't flood a mod. Output inside the interval is delivered at its
     end, by one timer, not dropped.
+  - **Same text (2026-12-21, from herdr-mods spec 039's measurement):** a wake
+    happens only when the screen's text hash (`Vt::screen_signature`, the rows in
+    view) differs from the one at the copy's last wake. Idle agents redraw all the
+    time (a cursor, a status line), and ushi-naruse re-read an unchanged screen
+    about 15 times a second across its chats. The hash is taken at wake time only,
+    so at most every 150 ms per terminal, once for all its watchers.
   - **Damage state:** it doesn't use `shows_change()`. That check runs only for
     views on screen and captures the render state, so calling it for hidden
     views would cost a capture per batch. The watch reports that output arrived.
