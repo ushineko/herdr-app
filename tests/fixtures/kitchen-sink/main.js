@@ -145,6 +145,7 @@ import {
   watchFolder,
   nextChange,
   watchTerminal,
+  readTerminal,
 } from "herdr";
 
 class ChildCard extends View {
@@ -500,6 +501,7 @@ export default class KitchenSink extends View {
       await feedbackPickImages();
       await sendFeedback(preview.body, []);
       await nextCommand();
+      await readTerminal("t1", { lines: 10 });
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);

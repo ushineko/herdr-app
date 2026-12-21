@@ -1,6 +1,6 @@
 # Validation report — spec 005, event-driven mod host
 
-Status: in progress. R0, R1 and R2 done (2026-12-21); R3–R7 not started.
+Status: in progress. R0–R3 done (2026-12-21); R4 done with them (typings); R5–R7 not started.
 
 ## R0 — baseline (mac-laptop, fork 0.1.20-ushineko.2)
 
@@ -148,6 +148,32 @@ Results:
 
 **Not tested by unit tests:** the no-view rejection, and the timer firing in a
 running app. Both need an `App` with panes; to check in a real window.
+
+## R3 — `readTerminal(address, { lines })` (2026-12-21)
+
+**Changes**
+- `src/mods.rs`:
+  - a thread-local `CORE`, set by `set_core`;
+  - `read_terminal_params`, which checks `lines`;
+  - the host export, which runs `core.call("terminal.read")` on the background
+    executor.
+- `src/window.rs` `note_core`, which runs at start and on reconnect, calls
+  `mods::set_core`.
+- Docs: `herdr.d.ts` (and `api/`) and `AGENTS.md`. Stubs: render tests and the
+  kitchen sink (the fixture calls it).
+
+**Result shape:** the RPC's own object, not `hc read`'s printed text (see R3).
+ushi-naruse reads `.text`.
+
+**Tests** (mac-laptop)
+- `read_terminal_params_default_and_check_lines`: lines defaults to 0; 80 is
+  passed through; null counts as 0; negative and fractional values are rejected.
+- `cargo test --locked -p herdr-app`: 736 + 8 passed, 0 failed.
+- clippy: no warnings in the lines changed. The `src/window.rs` warnings at 917,
+  1478, 2787, 2851, 2907, 2956, 2977 and 4050 were there before.
+
+**Not tested by unit tests:** the call against a live core. To check in a real
+window: compare its `text` with `hc read` for the same terminal.
 
 ## Next
 

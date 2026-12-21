@@ -575,6 +575,23 @@ export function nextChange(): ChangeWait;
  */
 export function watchTerminal(address: string): TerminalWatch;
 
+/**
+ * Reads a terminal's text through the core, as `hc read` does but with no process:
+ * the screen, plus `lines` of history above it. A full-screen app is read by
+ * scrolling it, except while it is working, blocked or in error ("why"). Works for
+ * any terminal the core knows, local or remote, in a pane here or not. Rejects when
+ * the core can't read it (no such terminal).
+ */
+export function readTerminal(address: string, options?: { lines?: number }): Promise<{
+  text: string;
+  /** False when part of what was asked for may be missing. */
+  complete: boolean;
+  /** "screen", "history", or "stitched" (a full-screen app, read by scrolling it). */
+  how: string;
+  /** Why only the screen: "working", "blocked" or "error". */
+  why?: string;
+}>;
+
 /** One pending watchTerminal(). */
 export interface TerminalWatch extends Promise<null> {
   /** Resolves with null and stops waiting. Safe to call again or after settlement. */

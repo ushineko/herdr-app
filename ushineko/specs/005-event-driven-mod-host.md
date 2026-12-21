@@ -89,7 +89,12 @@ What the host already does (read at HEAD 3de028e):
   in one copy resolve with the same keys. Done 2026-12-21.
 - **R3. `readTerminal(address, { lines? })`.** The `terminal.read` RPC made
   inside the app (`Core::call`, `src/hc.rs` ~504) on the background executor, in
-  place of the `hc read` subprocess. Same result shape as `hc read`'s stdout.
+  place of the `hc read` subprocess. It resolves with the RPC's result, `{ text,
+  complete, how, why }`, not `hc read`'s printed text. That text is `text` plus
+  a `[hc] …` note line when the read is partial; the mod gets the same facts as
+  fields. No `caller` is sent: `saw` only applies to a caller that is the
+  terminal's parent, which the app never is. The window hands its core to
+  `mods::set_core` at start and on reconnect. Done 2026-12-21.
 - **R4. Typings.** `herdr.d.ts` documents R1–R3 with their limits (rate,
   no-view error, cancellation).
 

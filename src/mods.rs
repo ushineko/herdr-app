@@ -721,6 +721,8 @@ thread_local! {
     static REVISIONS: RefCell<HashMap<&'static str, u64>> = RefCell::new(HashMap::new());
     /// Pending `nextChange()` calls: (copy, sender of the keys that moved).
     static CHANGE_WAITERS: RefCell<Vec<(u64, ChangeSender)>> = const { RefCell::new(Vec::new()) };
+    /// The core the window talks to, for `readTerminal()`; replaced on reconnect.
+    static CORE: RefCell<Option<std::sync::Arc<crate::hc::Core>>> = const { RefCell::new(None) };
     /// `watchTerminal()` state, one per (copy, terminal) watched.
     static TERM_WATCHES: RefCell<Vec<TermWatch>> = const { RefCell::new(Vec::new()) };
     static COPY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -931,6 +933,20 @@ pub fn terminal_output(address: &str, cx: &mut App) {
     }
     let delays = note_terminal_output(address, std::time::Instant::now());
     schedule_terminal_watch(address, delays, cx);
+}
+
+/// The window's core: `readTerminal()` asks it directly, with no `hc` process.
+pub fn set_core(core: std::sync::Arc<crate::hc::Core>) {
+    CORE.with_borrow_mut(|c| *c = Some(core));
+}
+
+/// `terminal.read`'s parameters from `readTerminal(address, { lines })`.
+fn read_terminal_params(address: &str, options: Option<&Value>) -> Result<Value, String> {
+    let lines = match options.and_then(|o| o.get("lines")) {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().ok_or("lines must be a nonnegative whole number")?,
+    };
+    Ok(json!({ "terminal": address, "lines": lines }))
 }
 
 /// Whether a pane of this window holds a view of `address`.
@@ -1851,6 +1867,18 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 Ok(HostValue::Null)
             })
         })
+        .async_function("readTerminal", |a| {
+            let address = a.string(0)?.to_owned();
+            let options = a.get(1).map(from_host);
+            let params = read_terminal_params(&address, options.as_ref()).map_err(HostError::new)?;
+            let core = CORE.with_borrow(Clone::clone).ok_or_else(|| HostError::new("not connected to the core"))?;
+            let executor = herdr_shell::with_current_app(|cx| cx.background_executor().clone())
+                .ok_or_else(|| HostError::new("no app to read terminals"))?;
+            Ok(async move {
+                let read = executor.spawn(async move { core.call("terminal.read", params) }).await;
+                read.map(|r| to_host(&r)).map_err(|e| HostError::new(format!("{e}")))
+            })
+        })
         .cancellable_async_function("nextChange", HostValue::Array(vec![]), move |_| {
             let pending = next_change(copy);
             Ok(async move {
@@ -2531,6 +2559,15 @@ mod tests {
             TERM_WATCHES.with_borrow(|all| assert!(all.iter().all(|w| w.copy == 13)));
             TERM_WATCHES.with_borrow_mut(Vec::clear);
         }).join().unwrap();
+    }
+
+    #[test]
+    fn read_terminal_params_default_and_check_lines() {
+        assert_eq!(read_terminal_params("t1", None).unwrap(), json!({"terminal":"t1","lines":0}));
+        assert_eq!(read_terminal_params("m/t2", Some(&json!({"lines": 80}))).unwrap(), json!({"terminal":"m/t2","lines":80}));
+        assert_eq!(read_terminal_params("t1", Some(&json!({"lines": null}))).unwrap()["lines"], 0);
+        assert!(read_terminal_params("t1", Some(&json!({"lines": -1}))).is_err());
+        assert!(read_terminal_params("t1", Some(&json!({"lines": 2.5}))).is_err());
     }
 
     #[test]
