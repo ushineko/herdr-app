@@ -1,6 +1,6 @@
 # Validation report — spec 005, event-driven mod host
 
-Status: in progress. R0–R4, R6 and R7 done (2026-12-21); R5 (`poll()`) not started.
+Status: in progress. R0–R7 implemented and unit-tested on mac-laptop (2026-12-21). Not yet seen in a real window; linux-desktop and win-vm not run.
 
 ## R0 — baseline (mac-laptop, fork 0.1.20-ushineko.2)
 
@@ -222,9 +222,44 @@ window: compare its `text` with `hc read` for the same terminal.
 - a checkout in another app updating the branch;
 - reattach after a lost stream.
 
-**Still per tick:** `poll()` (R5) still runs every 400 ms. It calls
-`flush_documents(false)`, which also covers model changes the event loop
-doesn't.
+## R5 — `poll()` (2026-12-21)
+
+**Changes**
+- `src/window.rs`: `poll()` is split into four handlers, `update_changed`,
+  `close_expired_overlays` / `expire_overlays_later`, `activation_changed` and
+  `appearance_changed`, which are driven by:
+  - `update::watch()`;
+  - a toast opening;
+  - `observe_window_activation`;
+  - `observe_window_appearance`.
+
+  Also:
+  - `sync` queues `flush_documents` and `observe()` once per turn (`flush_due`);
+  - a finished document round flushes;
+  - render feeds `bench::note_mods`;
+  - a toast warns when file watching couldn't start;
+  - the fields `polls`, plus new `expiry_at`, `flush_due` and `_observers`.
+- `src/update.rs`: `watch()` and `changed()`. `changed()` is called after each
+  change to `READY`, `CORE`, `CHECKED`, `CHECKING` and `RUNNING`.
+
+**Timers left in `src/window.rs`** (`grep timer(`). Each runs once, after an
+event or until a known time:
+- file events batched for 80 ms after the first;
+- core events batched for 16 ms (`EVENT_BATCH`);
+- the subscribe retry (0.5 s doubling to 30 s);
+- the core reconnect back-off (`reconnect_wait`), after the core closed;
+- the reattach 500 ms after a lost stream;
+- a toast's expiry;
+- the hidden-tab settle (500 ms).
+
+**Tests** (mac-laptop)
+- `cargo test --locked -p herdr-app`: 738 + 8 passed, 0 failed.
+- clippy: the 8 `src/window.rs` warnings are the ones there before (lines moved);
+  none in `src/update.rs`.
+
+**Not tested by unit tests:**
+- toast expiry, update badge and dark-mode switch in a running app;
+- what a missed file event would now leave unapplied (AC5 lists what to look at).
 
 ## Next
 

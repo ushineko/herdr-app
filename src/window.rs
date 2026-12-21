@@ -570,7 +570,11 @@ pub struct AppWindow {
     system_dark: bool,
     /// The OS tells us when files change (`files.rs`); else the disk is polled.
     file_events: Option<crate::files::FileEvents>,
-    polls: u64,
+    /// When the timer set for the next toast to expire fires.
+    expiry_at: Option<Instant>,
+    /// A layout-document flush is queued (after `sync`).
+    flush_due: bool,
+    _observers: Vec<Subscription>,
     /// The downloaded update the frame's pill offers, and the one closed for now.
     /// What's waiting, in words (`update_label`).
     update_ready: Option<String>,
@@ -696,7 +700,9 @@ impl AppWindow {
             window_active: true,
             system_dark: is_dark(window.appearance()),
             file_events,
-            polls: 0,
+            expiry_at: None,
+            flush_due: false,
+            _observers: Vec::new(),
             update_ready: None,
             update_dismissed: None,
             core_update_error_dismissed: None,
@@ -767,14 +773,24 @@ impl AppWindow {
             w.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
         }
 
+        // What the window shows follows events, not a timer: the update checker,
+        // the window coming to the front, the system appearance.
+        let updates = crate::update::watch();
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
-            loop {
-                if this.update_in(cx, |this, window, cx| this.poll(window, cx)).is_err() {
-                    break;
-                }
-                cx.background_executor().timer(Duration::from_millis(400)).await;
+            if this.update(cx, |this, cx| this.update_changed(cx)).is_err() { return; }
+            while updates.recv().await.is_ok() {
+                if this.update(cx, |this, cx| this.update_changed(cx)).is_err() { break; }
             }
         }));
+        w._observers.push(cx.observe_window_activation(window, |this, window, cx| this.activation_changed(window, cx)));
+        w._observers.push(cx.observe_window_appearance(window, |this, window, cx| this.appearance_changed(window, cx)));
+        w.activation_changed(window, cx);
+        w.observe();
+        if w.file_events.is_none() {
+            // No polling instead: say so, once.
+            let note = json!({ "title": "Not watching for file changes", "body": "Herdr couldn't start watching its folder. Edits to settings, layouts and mods made outside Herdr apply after a restart.", "level": "warning", "timeout": 15000 });
+            w.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
+        }
         if let Some(events) = w.file_events.clone() {
             w._tasks.push(cx.spawn_in(window, async move |this, cx| {
                 while let Ok(mut changed) = events.changes.recv().await {
@@ -1794,13 +1810,14 @@ impl AppWindow {
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.enroll_link_handlers();
-        // Other terminals shown, or the window came to the front or left it: what
-        // the person looks at changed, so agents' alerts and seen state follow.
-        if self.looking_at.as_ref() != Some(&self.looking()) {
+        self.tend_if_looking_changed(window, cx);
+        // The model may have changed: the layout document follows, once per turn.
+        if !self.flush_due {
+            self.flush_due = true;
             cx.defer_in(window, |this, window, cx| {
-                if this.looking_at.as_ref() != Some(&this.looking()) {
-                    this.tend_terminals(false, window, cx);
-                }
+                this.flush_due = false;
+                this.flush_documents(false, window, cx);
+                this.observe();
             });
         }
         if self.option_projection_dirty {
@@ -2394,6 +2411,8 @@ impl AppWindow {
                     let result = this.documents.get_mut(&machine).and_then(|s| s.pending.take()).and_then(|rx| rx.try_recv().ok());
                     if let Some(result) = result
                         && this.documents_updated(None, vec![(machine, result)], window, cx) { this.sync(window, cx); }
+                    // Changes made while this round ran go now.
+                    this.flush_documents(false, window, cx);
                 });
             }).detach();
         }
@@ -2638,6 +2657,18 @@ impl AppWindow {
     /// (a layout that arrived late can place one now), what they mean now (a
     /// finished agent you're looking at is no longer news), their folders, their
     /// streams. `listed`: the list itself changed.
+    /// Other terminals shown, or the window came to the front or left it: what
+    /// the person looks at changed, so agents' alerts and seen state follow.
+    fn tend_if_looking_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.looking_at.as_ref() != Some(&self.looking()) {
+            cx.defer_in(window, |this, window, cx| {
+                if this.looking_at.as_ref() != Some(&this.looking()) {
+                    this.tend_terminals(false, window, cx);
+                }
+            });
+        }
+    }
+
     /// The terminals shown, sorted, and whether the window is in front.
     fn looking(&self) -> (Vec<String>, bool) {
         let mut shown = self.visible_addresses();
@@ -4583,6 +4614,7 @@ impl AppWindow {
         }
         if kind == OverlayKind::Toast {
             self.toast_scroll.set_offset(Point::default());
+            self.expire_overlays_later(window, cx);
         }
         if has_layout {
             self.sync(window, cx);
@@ -4786,8 +4818,9 @@ impl AppWindow {
 
     // ---- mods on disk ----------------------------------------------------
 
-    fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.flush_documents(false, window, cx);
+    /// The update check found something, or an update moved on: the badge and
+    /// the settings screen follow (`crate::update::watch`).
+    fn update_changed(&mut self, cx: &mut Context<Self>) {
         let ready = Self::update_label();
         if ready != self.update_ready {
             self.update_ready = ready;
@@ -4800,40 +4833,62 @@ impl AppWindow {
             self.update_status = status;
             self.refresh_mods(cx);
         }
-        if let Some(r) = &self.runtime {
-            crate::bench::note_mods(&r.read_metrics());
-        }
-        // With file events the disk is only checked now and then, in case one
-        // was missed.
-        self.polls += 1;
-        if self.polls.is_multiple_of(25) {
-            self.observe();
-        }
-        if self.file_events.is_none() || self.polls.is_multiple_of(25) {
-            self.reload_config(window, cx);
-            self.check_layout_file(window, cx);
-            self.sync_folders(window, cx);
-        }
+    }
+
+    /// Closes the toasts whose time is up; returns how long until the next one's is.
+    fn close_expired_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Duration> {
         let now = Instant::now();
         let expired: Vec<String> = self.overlays.iter().filter(|o| o.expires.is_some_and(|e| e <= now)).map(|o| o.id.clone()).collect();
         for id in expired {
             self.close_overlay(&id, window, cx);
         }
-        let active = window.is_window_active();
-        if active != self.window_active {
-            self.window_active = active;
-            if active {
-                self.sync(window, cx);
-            } else {
-                self.looked.clear();
-            }
-            // Tell mods now: render publishes window() too, but a mod it refreshes
-            // waits for another frame, which an idle window that just lost focus
-            // may not draw for a long time.
-            if mods::publish_window(self.window_json(window)) {
-                self.refresh_snapshot_mods(cx);
-            }
+        self.overlays.iter().filter_map(|o| o.expires).min().map(|e| e.saturating_duration_since(now))
+    }
+
+    /// Sets a timer for the next toast to expire, unless one is set for then or
+    /// sooner.
+    fn expire_overlays_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(after) = self.close_expired_overlays(window, cx) else { return };
+        let at = Instant::now() + after;
+        if self.expiry_at.is_some_and(|due| due <= at) {
+            return;
         }
+        self.expiry_at = Some(at);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.expiry_at == Some(at) {
+                    this.expiry_at = None;
+                }
+                this.expire_overlays_later(window, cx);
+            });
+        }).detach();
+    }
+
+    /// The window came to the front or left it (`observe_window_activation`).
+    fn activation_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = window.is_window_active();
+        if active == self.window_active {
+            return;
+        }
+        self.window_active = active;
+        if active {
+            self.sync(window, cx);
+        } else {
+            self.looked.clear();
+            self.tend_if_looking_changed(window, cx);
+        }
+        self.observe();
+        // Tell mods now: render publishes window() too, but a mod it refreshes
+        // waits for another frame, which an idle window that just lost focus
+        // may not draw for a long time.
+        if mods::publish_window(self.window_json(window)) {
+            self.refresh_snapshot_mods(cx);
+        }
+    }
+
+    /// The system switched between light and dark (`observe_window_appearance`).
+    fn appearance_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dark = is_dark(window.appearance());
         if dark != self.system_dark {
             self.system_dark = dark;
@@ -6448,6 +6503,10 @@ impl Render for AppWindow {
         crate::bench::count(&crate::bench::WINDOW);
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
+        // For HERDR_APP_BENCH: what the mods have cost so far.
+        if let Some(r) = &self.runtime {
+            crate::bench::note_mods(&r.read_metrics());
+        }
         crate::terminal::next_frame();
         window.set_rem_size(px(settings::ui_font_size()));
         // A terminal the person clicked into becomes the focused pane.

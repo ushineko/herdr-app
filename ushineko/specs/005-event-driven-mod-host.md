@@ -100,22 +100,29 @@ What the host already does (read at HEAD 3de028e):
 
 ### Host loops
 
-- **R5. Replace `poll()`.** Each of its duties moves to the event that causes it:
-  - **Window activation:** `cx.observe_window_activation`.
-  - **Dark mode:** `observe_window_appearance`.
-  - **Overlay expiry:** a one-shot timer per overlay with `expires`, cancelled
-    when the overlay closes.
-  - **Update label and status:** a notification from `crate::update` when they
-    change. Metrics are recorded where they are produced.
-  - **Disk re-check every 25th poll:** dropped where file events are active, since
-    file events already cover it. Without file events, `observe` reports the error
-    instead of falling back to polling. R0 confirms which platforms can lack file
-    events (Linux's 4096-directory limit applies to `watchFolder`, not to the
-    app's own config watch; verify).
-  - **`flush_documents(false)`:** run where the model or document state changes,
-    which R0 identifies.
-
-  No repeating `poll()` remains.
+- **R5. Replace `poll()`.** Done 2026-12-21; no repeating `poll()` remains. Each
+  duty moved to the event that causes it:
+  - **Window activation:** `cx.observe_window_activation` → `activation_changed`
+    (sync or clear `looked`, tend if what's looked at changed, telemetry,
+    `publish_window`). Called once at start for the first state.
+  - **Dark mode:** `observe_window_appearance` → `appearance_changed`.
+  - **Overlay expiry:** `expire_overlays_later` sets a timer for the soonest
+    `expires` when a toast opens, unless one is already set for then or sooner.
+  - **Update label and status:** `crate::update::watch()` wakes a task whenever
+    a setter in `update.rs` changed the state (`changed()`).
+  - **Bench metrics:** `bench::note_mods` is fed on each window render. It
+    matters only with `HERDR_APP_BENCH`, whose own 1 s sampler is test tooling.
+  - **Telemetry `observe()`:** on activation, at start, and after each `sync`
+    (deferred with the flush). It was every 10 s. The day's figures are maxima,
+    and foreground time is kept by telemetry's own clock from the flag.
+  - **The disk re-check every 10 s** (config, layout file, mod folders, "in case
+    an event was missed") is dropped. File events cover them. If the OS watcher
+    can't start (`file_events` is `None`), a toast says edits made outside Herdr
+    apply after a restart. There is no polling fallback.
+  - **`flush_documents(false)`:** queued once per turn after every `sync`, and
+    run when a document round finishes (changes made while it ran). The other
+    calls stay: commands (`run_as`), terminal changes, adoptions, divider drags
+    and the event loop.
 - **R6. Replace the drain loop.** The task waits for the next core event or a
   wake (`core_wake`: a reconnect). After the first event it takes what else
   arrives within 16 ms (`EVENT_BATCH`) and applies the batch once. A closed

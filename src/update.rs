@@ -76,6 +76,25 @@ fn releases() -> String {
 /// The version downloaded and waiting for a restart.
 static READY: Mutex<Option<String>> = Mutex::new(None);
 
+/// Who hears when anything `status()` or `ready()` reports may have changed.
+static WATCHERS: Mutex<Vec<async_channel::Sender<()>>> = Mutex::new(Vec::new());
+
+/// Wakes once whenever the update state may have changed (several changes before
+/// it's read wake it once). The window redraws its badge and the settings screen.
+pub fn watch() -> async_channel::Receiver<()> {
+    let (tx, rx) = async_channel::bounded(1);
+    WATCHERS.lock().unwrap().push(tx);
+    rx
+}
+
+fn changed() {
+    let mut watchers = WATCHERS.lock().unwrap();
+    watchers.retain(|w| !w.is_closed());
+    for w in watchers.iter() {
+        let _ = w.try_send(());
+    }
+}
+
 pub fn ready() -> Option<String> {
     READY.lock().unwrap().clone()
 }
@@ -117,6 +136,8 @@ pub fn set_core(version: Option<String>, managed: Option<String>) {
     if c.managed.is_some() {
         c.error = None;
     }
+    drop(c);
+    changed();
 }
 
 fn checks_app() -> Option<PathBuf> {
@@ -144,6 +165,7 @@ pub fn check_now() {
     if RUNNING.load(Ordering::Relaxed) {
         CHECKING.store(true, Ordering::Relaxed);
     }
+    changed();
     *WAKE.0.lock().unwrap() = true;
     WAKE.1.notify_all();
 }
@@ -164,10 +186,12 @@ pub fn start() {
     }
     RUNNING.store(true, Ordering::Relaxed);
     CHECKING.store(true, Ordering::Relaxed);
+    changed();
     std::thread::spawn(move || {
         sleep(Duration::from_secs(10));
         loop {
             CHECKING.store(true, Ordering::Relaxed);
+            changed();
             let mut wait = EVERY;
             let mut succeeded = true;
             if let Some(root) = &app {
@@ -193,6 +217,7 @@ pub fn start() {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             *CHECKED.lock().unwrap() = checked_at(succeeded, now);
             CHECKING.store(false, Ordering::Relaxed);
+            changed();
             sleep(wait);
         }
     });
@@ -209,6 +234,7 @@ fn check_core() -> Result<(), String> {
     let latest = latest_core()?;
     let same = latest.generation == Some(crate::hc::GENERATION);
     CORE.lock().unwrap().ready = (same && newer(&latest.version, &have)).then_some(latest.version);
+    changed();
     Ok(())
 }
 
@@ -243,6 +269,7 @@ pub fn update_core() {
         c.updating = true;
         c.error = None;
     }
+    changed();
     std::thread::spawn(|| {
         let result = crate::core_bin::update();
         let mut c = CORE.lock().unwrap();
@@ -258,6 +285,8 @@ pub fn update_core() {
                 crate::telemetry::count("core_update_failed");
             }
         }
+        drop(c);
+        changed();
     });
 }
 
@@ -519,6 +548,7 @@ fn swap(root: &Path) -> std::io::Result<()> {
     }
     let _ = std::fs::remove_file(beside(root, ".new.json"));
     *READY.lock().unwrap() = None;
+    changed();
     let _ = std::fs::write(marker(), "");
     Ok(())
 }
@@ -615,6 +645,7 @@ pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
         }
         let have = crate::core_bin::version(&crate::core_bin::path()).unwrap_or_default();
         CORE.lock().unwrap().updating = true;
+        changed();
         let latest = latest_core().map_err(|e| tracing::warn!("core release check after app update: {e}")).ok();
         let target = after_update_target(have.trim_start_matches("hc "), latest.as_ref(), crate::hc::GENERATION, crate::hc::core_min());
         let result = crate::core_bin::update_to(target);
@@ -634,6 +665,8 @@ pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
                 core.error = Some(e);
             }
         }
+        drop(core);
+        changed();
     });
 }
 
