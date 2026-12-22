@@ -2178,6 +2178,10 @@ impl AppWindow {
                 if self.file_events.is_none() {
                     copy._watch = runtime.watch(&root, window, cx).map_err(|e| tracing::warn!("{}: no hot reload: {e:#}", copy.inst.name)).ok();
                 }
+                if gpui::cache_trace::enabled() {
+                    gpui::cache_trace::label(root.entity_id(), format!("root:{}", copy.inst.name));
+                    gpui::cache_trace::label(root.read(cx).content().entity_id(), format!("mod:{}", copy.inst.name));
+                }
                 copy.root = Some(root);
             }
             Err(e) => {

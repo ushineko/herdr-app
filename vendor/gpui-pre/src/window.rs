@@ -2585,6 +2585,7 @@ impl ContentMask<Pixels> {
 
 impl Window {
     fn mark_view_dirty(&mut self, view_id: EntityId) {
+        let origin = view_id;
         // Mark ancestor views as dirty. If already in the `dirty_views` set, then all its ancestors
         // should already be dirty.
         for view_id in self
@@ -2595,6 +2596,7 @@ impl Window {
             if !self.dirty_views.insert(view_id) {
                 break;
             }
+            crate::cache_trace::dirtied(view_id, origin);
         }
     }
 
@@ -3894,6 +3896,7 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        crate::cache_trace::frame();
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]

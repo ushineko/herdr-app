@@ -286,6 +286,11 @@ impl<V: View> ViewElement<V> {
     #[cfg_attr(not(feature = "profiler"), expect(unused_variables))]
     pub(crate) fn with_type_name(view: V, view_type_name: &'static str) -> Self {
         let entity_id = view.entity_id();
+        if let Some(id) = entity_id
+            && crate::cache_trace::enabled()
+        {
+            crate::cache_trace::named(id, view_type_name);
+        }
         ViewElement {
             entity_id,
             cached_style: None,
@@ -541,6 +546,22 @@ fn prepaint_view(
 
                 // Opacity is compared by bits so that a NaN opacity still matches itself
                 // and the view keeps using its cache.
+                if crate::cache_trace::enabled() {
+                    let reason = match &element_state {
+                        None => Some("first"),
+                        Some(s) if s.cache_key.bounds != bounds => Some("bounds"),
+                        Some(s) if s.cache_key.content_mask != content_mask => Some("mask"),
+                        Some(s) if s.cache_key.text_style != text_style => Some("text_style"),
+                        Some(s) if s.cache_key.opacity.to_bits() != opacity.to_bits() => Some("opacity"),
+                        Some(_) if window.dirty_views.contains(&entity_id) => Some("dirty"),
+                        Some(_) if window.refreshing => Some("refresh"),
+                        Some(_) => None,
+                    };
+                    match reason {
+                        Some(r) => crate::cache_trace::miss(entity_id, r),
+                        None => crate::cache_trace::hit(entity_id),
+                    }
+                }
                 if let Some(mut element_state) = element_state
                     && element_state.cache_key.bounds == bounds
                     && element_state.cache_key.content_mask == content_mask

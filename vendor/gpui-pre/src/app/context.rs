@@ -214,6 +214,9 @@ impl<'a, T: 'static> Context<'a, T> {
 
     /// Tell GPUI that this entity has changed and observers of it should be notified.
     pub fn notify(&mut self) {
+        if crate::cache_trace::enabled() {
+            crate::cache_trace::named(self.entity_state.entity_id, std::any::type_name::<T>());
+        }
         self.app.notify(self.entity_state.entity_id);
     }
 

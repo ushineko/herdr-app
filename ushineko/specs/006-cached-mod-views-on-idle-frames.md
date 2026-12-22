@@ -85,7 +85,7 @@ still run them), terminals printing, toasts.
 
 ## Acceptance criteria
 
-- [ ] AC1 R0's counts (per view: reused or missed, and why; what caused the frames)
+- [x] AC1 R0's counts (per view: reused or missed, and why; what caused the frames)
   are in the validation report.
 - [ ] AC2 A test covers each cause fixed: a cached mod view stays reused on a frame
   caused elsewhere (cursor blink, size observer, or whatever R0 found).

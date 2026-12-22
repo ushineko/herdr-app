@@ -20,6 +20,7 @@ pub extern crate subsecond;
 
 extern crate self as gpui;
 
+pub mod cache_trace;
 pub mod colors;
 pub mod prelude;
 pub mod profiler;
