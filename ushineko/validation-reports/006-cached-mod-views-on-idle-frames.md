@@ -1,6 +1,6 @@
 # Validation report — 006 cached mod views on idle frames
 
-Status: R0 done (2026-12-21, mac-laptop). R1–R3 not started.
+Status: R0 done (2026-12-21, mac-laptop). R1: first fix dropped (below); R2–R3 not started.
 
 ## R0 — instrumentation
 
@@ -51,8 +51,17 @@ too.
   dirtied and laid out again (with its `SizeObserver` pass).
 - 116 of the 133 frames are blink frames. The other mods account for about 25 frames
   a minute between them.
-- `state.rs` ~994 says "Blink the cursor when the window is active, pause when it's
-  not", but the code only restarts the blink on activation. It does not stop it on
-  deactivation. `show_cursor` draws no caret in an inactive window, so in an
-  inactive window each blink lays the chat out again and changes nothing on
-  screen. Whether the window was active during the trace was not recorded.
+- So the blinks happened with the Herdr window active and the chat's message box
+  focused. An inactive window does not blink. `state.rs` ~994 only restarts the
+  blink on activation, but GPUI already blurs on deactivation: `Window::draw`
+  sends focus listeners an empty focus path for an inactive window
+  (`vendor/gpui-pre/src/window.rs` ~4083), so the input's `on_blur` stops the
+  blink. Checked on linux-desktop with a test that deactivates a test window and
+  counts the input's notifies: none in 3 s, with no change to `state.rs`.
+  (A first reading of `state.rs` alone said the blink went on in an inactive
+  window; that was wrong.)
+
+## R1 — first fix tried and dropped
+
+"Stop the blink on deactivation" (2026-12-21) was dropped: the test above passes
+without it, so it changes nothing. Not committed.
