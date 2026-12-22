@@ -98,3 +98,30 @@ without it, so it changes nothing. Not committed.
   (`TimedTransformation::with_max_fps`, `frame_pacer.should_defer`, ~2013). They
   are not scheduled at a given time, so at 2 frames a second a step change would
   land up to one interval late, unevenly.
+
+## R1 — cost of a frame in which every mod view is reused (2026-12-21, mac-laptop)
+
+Detached, no agent working before or after. ushi-naruse's `main.js` was swapped for
+a stub: an empty view (static), then the same with one `svg(...).spin(900)` (spin),
+then static again. herdr-shell's spin layer draws the spinner from the mod's root
+and wakes that root every 100 ms. The mod's content view and every other mod view
+are reused in those frames: over 31 s of the spin state the trace shows 235 frames,
+`root:ushi-naruse` notified 225 times, and 16 misses, all from other mods' own
+updates and one refresh.
+
+| State | Herdr % | Frames/s |
+|---|---|---|
+| static | 4.0 | 0.9 |
+| spin | 8.4 | 9.0 |
+| static | 4.3 | 2.4 |
+
+(8.4 − 4.15) / (9.0 − 1.65) ≈ **0.6 points of app CPU per frame a second**, for a
+frame where all mod views are reused (draw with reuse, plus present).
+
+For comparison, the blink frames in the R0 trace (about 1.9 a second) cost about
+3.8 points against the stub, about 2 points per frame a second. So roughly 0.6
+of that is the frame itself and 1.4 is laying the chat out again.
+
+Consequence for R1: a caret drawn outside the cached views, as spinners are, would
+still cost about 1.2 points at 2 frames a second, over AC3's 1 point. Whether a
+present-only frame (no draw) is much cheaper than 0.6 is not measured yet.
