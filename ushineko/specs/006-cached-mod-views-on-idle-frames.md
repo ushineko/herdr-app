@@ -6,7 +6,7 @@
 > If it proves itself, it is proposed upstream: an issue on herdrdev/herdr-app
 > first.
 
-## Status: INCOMPLETE
+## Status: COMPLETE
 
 ## Context
 
@@ -95,9 +95,9 @@ still run them), terminals printing, toasts.
 - [x] AC3 With no agent working on mac-laptop, ushi-naruse costs at most 1 point of
   app CPU against the no-op stub (herdr-mods spec 039 AC5b). Measured detached,
   as in spec 039. 0.25 points on 2026-12-22 (validation report).
-- [ ] AC4 Real window, mac-laptop: typing in a chat, selecting text, hovering
+- [x] AC4 Real window, mac-laptop: typing in a chat, selecting text, hovering
   buttons, scrolling a chat and a spinner while an agent works all look as
-  before.
+  before. Checked by the operator on the R1 build, 2026-12-22.
 
 ## Out of scope
 

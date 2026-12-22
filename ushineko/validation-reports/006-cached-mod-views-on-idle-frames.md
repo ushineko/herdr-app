@@ -1,6 +1,6 @@
 # Validation report — 006 cached mod views on idle frames
 
-Status: R0 done (2026-12-21, mac-laptop). R1 built and tested (present-only caret, below); AC2 and AC3 met (2026-12-22); AC4 not checked yet; R2–R3 not started.
+Status: COMPLETE (2026-12-22). AC1–AC4 met.
 
 ## R0 — instrumentation
 
@@ -250,3 +250,23 @@ Two earlier runs that night are not counted:
   focused yet.
 - 01:34: the operator unplugged a mirrored display during the run (Herdr's first
   reading 8.3%, WindowServer down 12 points over the run).
+
+## R2, R3 and AC4 (2026-12-22)
+
+- **R2, no behaviour change:**
+  - views still redraw when their data changes: a blink is the only thing drawn
+    differently;
+  - the input's caret phases match the timer cursor's under four policies (test);
+  - the gpui-base, herdr-app and herdr-shell suites pass as above;
+  - the operator checked the real window (AC4).
+- **R3:** nothing for mods to change. The caret is drawn inside the input, so
+  `defaults/AGENTS.md` is unchanged.
+- **AC4:** the operator checked these on mac-laptop with the R1 build, and they
+  look as before: typing in a chat with the caret blinking, selecting text,
+  hovering buttons, scrolling a chat, and a spinner while an agent works.
+- **linux-desktop:** the R1 CI build is installed. Its two sessions pick it up
+  when reopened.
+
+**Security:** no new dependencies; no input from outside the process is parsed;
+no secrets. **Rollback:** revert the fork commits from 1d536cb on and run
+`ushineko/install-build`.
