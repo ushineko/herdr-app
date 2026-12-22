@@ -1033,6 +1033,15 @@ impl VisualTestContext {
         self.simulate_window_visibility_change(self.window, visibility);
     }
 
+    /// HERDR (fork spec 006): delivers a frame request to the window, as the
+    /// platform's frame source would. Test mode draws while effects flush, so
+    /// this is what presents, and what advances a scene's animations and blinks.
+    pub fn simulate_frame_request(&self) {
+        self.test_window(self.window)
+            .simulate_frame_request(crate::RequestFrameOptions::default());
+        self.background_executor.run_until_parked();
+    }
+
     /// Simulates the window moving to a display with a different scale factor.
     pub fn simulate_scale_factor_change(&self, scale_factor: f32) {
         self.simulate_window_scale_factor_change(self.window, scale_factor)

@@ -1,6 +1,6 @@
 # Validation report — 006 cached mod views on idle frames
 
-Status: R0 done (2026-12-21, mac-laptop). R1: first fix dropped (below); R2–R3 not started.
+Status: R0 done (2026-12-21, mac-laptop). R1 built and tested (present-only caret, below); AC3 and AC4 not measured yet; R2–R3 not started.
 
 ## R0 — instrumentation
 
@@ -145,3 +145,67 @@ and WindowServer are not counted here.
 From 0.6 points per frame a second, a present-only frame would cost about 0.1, so a
 caret blinking twice a second on present-only frames would cost about 0.2 points of
 app CPU. That would meet AC3 (at most 1 point), measured against the stub.
+
+## R1 — built (2026-12-21)
+
+**GPUI (`vendor/gpui-pre`):**
+- `scene.rs`:
+  - `Blink`, a public schedule: shown for `first` from `started_at`, then hidden
+    and shown in turn for `interval` each, and shown for good after
+    `steady_after`. It has `is_visible_at(now)` and `next_change_after(now)`.
+  - `Scene::insert_blinking_quad` records a `PaintOperation::Blink` next to the
+    quad, so `Scene::replay` (a reused cached view) carries it.
+  - `finish` finds each blink's quad again after sorting, by bounds and mask.
+  - `advance_blinks(now)` hides a quad by giving it an empty content mask.
+  - `next_blink_change(now)`.
+  - The `Quad` GPU struct is unchanged, so no shader changes on any platform.
+- `window.rs`:
+  - `Window::paint_blinking_quad` (shares `scene_quad` with `paint_quad`).
+  - `advance_scene_animations` also advances blinks.
+  - `schedule_blink_present` keeps one one-shot timer, for the next change. It
+    sets `needs_present` and wakes the platform, so the frame loop's
+    present-only branch shows the change with no draw.
+  - It is rescheduled after every draw and every present.
+- Test hooks (`test-support`): `Window::blink_present_due`,
+  `Window::blinking_quads_shown`, and `VisualTestContext::simulate_frame_request`.
+
+**Input (`vendor/gpui-kit`):**
+- `BlinkCursor::painted` keeps no timer:
+  - `blink()` returns the schedule from the last focus, edit or move, with the
+    same phases as the timer: the typing pause, the policy's interval and idle
+    timeout, and a policy change mid-blink (new phase, same idle deadline, what
+    is left of the pause).
+  - start, pause and stop notify; a blink does not.
+- `InputBaseState` uses it. `InputElement::paint` paints the caret with
+  `paint_blinking_quad`. `show_cursor` means "focused, active, and the cursor is
+  running".
+- The OTP input keeps the timer cursor: its caret is an element, not a painted
+  quad.
+
+**Tests (gpui-base, run with `scripts/test-base` on linux-desktop):**
+- `painted_cursor_blinks_on_the_timer_cursors_phases_without_notifying`: one
+  script (focus, typing, a policy change during the typing pause, idle, blur,
+  focus) runs on a timer cursor and a painted cursor side by side, under four
+  policies (default, two idle timeouts, steady). The caret matches every 50 ms,
+  and the painted cursor notifies only on those actions. It found one difference
+  while being written (the timer clears the typing pause when its policy had
+  nothing to schedule), which is now matched.
+- `test_a_blink_presents_without_rendering_the_cached_view_around_the_input`: an
+  input inside a cached view, focused, presented through frame requests.
+  - Six changes in a row show and hide the caret, each a present at its due time.
+  - The cached view renders 0 times and the input notifies 0 times.
+  - A frame drawn for the root reuses the cached view, and the replayed caret is
+    still blinking.
+  - Blurring the window leaves no caret and no present due.
+
+  With the input switched back to the timer cursor, it fails: the cached view
+  rendered 9 times.
+- GPUI's own test suite does not build in this repo (it expects upstream's fonts
+  and `util_macros`), so the GPUI changes are tested from gpui-base.
+- Results:
+  - linux-desktop, full `scripts/test-base`: 1857 passed, 0 failed.
+  - mac-laptop, `cargo test --locked -p herdr-app -p herdr-shell`: herdr-app all
+    pass. herdr-shell 742 passed, 1 failed: `a_readonly_script_editor_remains_selectable`,
+    which failed before this work (it presses ctrl-c, which is not copy on macOS).
+  - mac-laptop, `cargo build --release --locked`: builds.
+  - win-vm: not run yet (AC2).

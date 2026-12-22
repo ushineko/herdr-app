@@ -8,7 +8,7 @@ use crate::subscription::SingleSubscriberSet;
 use crate::taffy::TaffyLayoutEngine;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
-    AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
+    AsyncWindowContext, AtlasTile, AvailableSpace, Background, Blink, BorderStyle, Bounds, BoxShadow,
     Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
     EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
@@ -1312,6 +1312,9 @@ pub struct Window {
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
+    /// HERDR (fork spec 006): the one-shot timer for the rendered scene's next
+    /// blink change, and when it is due.
+    blink_present: Option<(scheduler::Instant, Task<()>)>,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     pub(crate) input_rate_tracker: Rc<RefCell<InputRateTracker>>,
@@ -2507,6 +2510,7 @@ impl Window {
             hovered,
             needs_present,
             scene_animation_interval,
+            blink_present: None,
             input_rate_tracker,
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
@@ -3147,8 +3151,53 @@ impl Window {
     }
 
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
-        let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
+        let now = cx.background_executor().now();
+        let elapsed = now - cx.synced_animation_epoch;
         self.rendered_frame.scene.advance_animations(elapsed);
+        // HERDR (fork spec 006)
+        self.rendered_frame.scene.advance_blinks(now);
+        self.schedule_blink_present(now, cx);
+    }
+
+    /// HERDR (fork spec 006): asks for a present, not a redraw, when the
+    /// rendered scene's next blinking quad changes. One timer at a time; none
+    /// while nothing blinks.
+    fn schedule_blink_present(&mut self, now: scheduler::Instant, cx: &App) {
+        let next = self.rendered_frame.scene.next_blink_change(now);
+        if self.blink_present.as_ref().map(|(at, _)| *at) == next {
+            return;
+        }
+        self.blink_present = next.map(|at| {
+            let handle = self.handle;
+            let timer = cx
+                .background_executor()
+                .timer(at.saturating_duration_since(now));
+            let task = cx.spawn(async move |cx| {
+                timer.await;
+                handle
+                    .update(cx, |_, window, _| {
+                        window.blink_present = None;
+                        window.needs_present.set(true);
+                        window.platform_window.schedule_frame();
+                        window.invalidator.wake_platform();
+                    })
+                    .ok();
+            });
+            (at, task)
+        });
+    }
+
+    /// HERDR (fork spec 006): when a present is due for a blink, if one is.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn blink_present_due(&self) -> Option<scheduler::Instant> {
+        self.blink_present.as_ref().map(|(at, _)| *at)
+    }
+
+    /// HERDR (fork spec 006): whether each blinking quad in the presented
+    /// frame is shown, in paint order.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn blinking_quads_shown(&self) -> Vec<bool> {
+        self.rendered_frame.scene.blinking_quads_shown()
     }
 
     /// Runs all callbacks scheduled via [`Self::on_next_frame`], returning how many ran.
@@ -4110,6 +4159,10 @@ impl Window {
             self.refresh();
         }
         self.needs_present.set(true);
+        // HERDR (fork spec 006): the new frame's blinks replace the old ones'
+        // timer, even if the window draws without presenting for a while.
+        let now = cx.background_executor().now();
+        self.schedule_blink_present(now, cx);
 
         #[cfg(feature = "profiler")]
         {
@@ -5267,21 +5320,35 @@ impl Window {
     /// Use `Corners::clamp_radii_for_quad_size` if the radii should fit within the bounds.
     pub fn paint_quad(&mut self, quad: PaintQuad) {
         self.invalidator.debug_assert_paint();
+        let quad = self.scene_quad(quad);
+        self.insert_quad(quad);
+    }
 
+    /// HERDR (fork spec 006): paints a quad that is shown and hidden on
+    /// `blink`'s schedule. Each change costs a present, not a redraw: the
+    /// view that paints it is not notified, and a cached view that is reused
+    /// keeps the quad blinking. For a caret, which is one plain rectangle.
+    pub fn paint_blinking_quad(&mut self, quad: PaintQuad, blink: Blink) {
+        self.invalidator.debug_assert_paint();
+        let quad = self.scene_quad(quad);
+        if quad.background.is_transparent() {
+            return;
+        }
+        self.next_frame.scene.insert_blinking_quad(quad, blink);
+    }
+
+    fn scene_quad(&self, quad: PaintQuad) -> Quad {
         let opacity = self.element_opacity();
-        let snapped_bounds = self.snap_bounds(quad.bounds);
-        let snapped_border_widths = self.snap_border_widths(quad.border_widths);
-        let quad = Quad {
+        Quad {
             order: 0,
-            bounds: snapped_bounds,
+            bounds: self.snap_bounds(quad.bounds),
             content_mask: self.snapped_content_mask(),
             background: quad.background.opacity(opacity),
             border_color: quad.border_color.opacity(opacity),
             corner_radii: quad.corner_radii.scale(self.scale_factor()),
-            border_widths: snapped_border_widths,
+            border_widths: self.snap_border_widths(quad.border_widths),
             border_style: quad.border_style,
-        };
-        self.insert_quad(quad);
+        }
     }
 
     fn insert_quad(&mut self, quad: Quad) {

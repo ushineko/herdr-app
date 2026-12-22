@@ -85,6 +85,15 @@ fn cursor_blink(cx: &App) -> CursorBlink {
 }
 
 pub(crate) struct BlinkCursor {
+    /// HERDR (fork spec 006): painted cursors keep no timer. Their schedule
+    /// ([`Self::blink`]) is painted as a blinking quad, so a blink costs a
+    /// present and never notifies. The OTP input's caret is an element, not a
+    /// painted quad, so it keeps the timer.
+    painted: bool,
+    /// For a painted cursor whose policy changed while it ran: when the
+    /// current phase started, and how long it is shown first. The idle
+    /// deadline still counts from `last_activity`, as the timer's does.
+    rephased: Option<(Instant, Duration)>,
     visible: bool,
     paused: bool,
     epoch: usize,
@@ -96,7 +105,19 @@ pub(crate) struct BlinkCursor {
 
 impl BlinkCursor {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        Self::with_mode(false, cx)
+    }
+
+    /// HERDR (fork spec 006): a cursor whose caret is painted from
+    /// [`Self::blink`] with `Window::paint_blinking_quad`.
+    pub(crate) fn painted(cx: &mut Context<Self>) -> Self {
+        Self::with_mode(true, cx)
+    }
+
+    fn with_mode(painted: bool, cx: &mut Context<Self>) -> Self {
         Self {
+            painted,
+            rephased: None,
             visible: false,
             paused: false,
             epoch: 0,
@@ -108,7 +129,31 @@ impl BlinkCursor {
                 if policy == this.policy {
                     return;
                 }
+                let previous = this.policy;
                 this.policy = policy;
+                if this.painted {
+                    // As the timer does: show the caret now and start a new
+                    // phase, keeping what is left of a typing pause and the
+                    // idle deadline.
+                    if let Some(last_activity) = this.last_activity {
+                        let now = cx.background_executor().now();
+                        let elapsed = now.saturating_duration_since(last_activity);
+                        // The timer's pause ends at its first tick, or at once
+                        // when the policy it ran under had nothing to schedule.
+                        let still_paused = this.paused
+                            && previous.interval().is_some()
+                            && elapsed < PAUSE_DELAY
+                            && previous.idle_timeout().is_none_or(|timeout| elapsed < timeout);
+                        let first = if still_paused {
+                            PAUSE_DELAY - elapsed
+                        } else {
+                            this.policy.interval().unwrap_or_default()
+                        };
+                        this.rephased = Some((now, first));
+                        cx.notify();
+                    }
+                    return;
+                }
                 if this.last_activity.is_some() {
                     this.epoch = this.epoch.wrapping_add(1);
                     this.set_visible(true, cx);
@@ -122,12 +167,25 @@ impl BlinkCursor {
         self.epoch = self.epoch.wrapping_add(1);
         self.last_activity = Some(cx.background_executor().now());
         self.paused = false;
+        if self.painted {
+            self.rephased = None;
+            cx.notify();
+            return;
+        }
         self.set_visible(true, cx);
         self.schedule(cx);
     }
 
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         self.epoch = self.epoch.wrapping_add(1);
+        if self.painted {
+            self.paused = false;
+            self.rephased = None;
+            if self.last_activity.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
         self.last_activity = None;
         self.paused = false;
         self._task = Task::ready(());
@@ -142,12 +200,49 @@ impl BlinkCursor {
         self.epoch = self.epoch.wrapping_add(1);
         self.last_activity = Some(cx.background_executor().now());
         self.paused = true;
+        if self.painted {
+            self.rephased = None;
+            cx.notify();
+            return;
+        }
         self.set_visible(true, cx);
         self.schedule(cx);
     }
 
     pub(crate) fn visible(&self) -> bool {
         self.visible
+    }
+
+    /// HERDR (fork spec 006): when a painted cursor's caret shows, from its
+    /// last focus, edit or move: `None` while it shows no caret (blurred).
+    /// Matches the timer's phases: shown for the first interval (the pause
+    /// delay after an edit), then hidden and shown in turn, and shown for good
+    /// after the policy's idle timeout.
+    pub(crate) fn blink(&self) -> Option<gpui::Blink> {
+        let last_activity = self.last_activity?;
+        let Some(interval) = self.policy.interval() else {
+            return Some(gpui::Blink::new(last_activity, Duration::ZERO, Duration::ZERO));
+        };
+        let (started_at, first) = self.rephased.unwrap_or_else(|| {
+            (last_activity, if self.paused { PAUSE_DELAY } else { interval })
+        });
+        let blink = gpui::Blink::new(started_at, first, interval);
+        Some(match self.policy.idle_timeout() {
+            Some(timeout) => {
+                blink.steady_after((last_activity + timeout).saturating_duration_since(started_at))
+            }
+            None => blink,
+        })
+    }
+
+    /// Whether the caret shows now, for either kind of cursor.
+    #[cfg(test)]
+    pub(crate) fn is_visible(&self, cx: &App) -> bool {
+        if !self.painted {
+            return self.visible;
+        }
+        self.blink()
+            .is_some_and(|blink| blink.is_visible_at(cx.background_executor().now()))
     }
 
     fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -386,6 +481,101 @@ mod tests {
 
         assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
         assert_eq!(notifications.get(), 0, "a stopped cursor kept blinking");
+    }
+
+    // HERDR (fork spec 006): a painted cursor shows its caret exactly when the
+    // timer-driven one does, for each policy, and notifies only on activity,
+    // never to blink.
+    #[gpui::test]
+    fn painted_cursor_blinks_on_the_timer_cursors_phases_without_notifying(
+        cx: &mut TestAppContext,
+    ) {
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Start,
+            Pause,
+            Stop,
+            Wait(u64),
+            Policy(CursorBlink),
+        }
+        use Step::*;
+        let script = [
+            Start,
+            Wait(1_200),
+            Pause,
+            Wait(150),
+            Pause,
+            Wait(100),
+            // Mid typing pause: a new interval and idle timeout.
+            Policy(CursorBlink::blinking(Duration::from_millis(300))
+                .with_idle_timeout(Duration::from_millis(1_400))),
+            Wait(1_700),
+            Policy(CursorBlink::default()),
+            Wait(600),
+            Stop,
+            Wait(300),
+            Start,
+            Wait(2_100),
+        ];
+        let policies = [
+            CursorBlink::default(),
+            CursorBlink::blinking(INTERVAL).with_idle_timeout(Duration::from_millis(750)),
+            CursorBlink::blinking(INTERVAL).with_idle_timeout(Duration::from_millis(200)),
+            CursorBlink::steady(),
+        ];
+        for policy in policies {
+            cx.update(|cx| set_cursor_blink(policy, cx));
+            let timer = cx.new(BlinkCursor::new);
+            let painted = cx.new(BlinkCursor::painted);
+            let notifications = Rc::new(Cell::new(0usize));
+            let count = notifications.clone();
+            let _observer =
+                cx.update(|cx| cx.observe(&painted, move |_, _| count.set(count.get() + 1)));
+            let mut actions = 0;
+            let mut at = 0;
+            for step in script {
+                let act = |cursor: &Entity<BlinkCursor>, cx: &mut TestAppContext| {
+                    cursor.update(cx, |cursor, cx| match step {
+                        Start => cursor.start(cx),
+                        Pause => cursor.pause(cx),
+                        Stop => cursor.stop(cx),
+                        Wait(_) | Policy(_) => {}
+                    })
+                };
+                match step {
+                    Wait(ms) => {
+                        for _ in 0..ms / 50 {
+                            advance(cx, Duration::from_millis(50));
+                            at += 50;
+                            let shown = timer.read_with(cx, |cursor, _| cursor.visible());
+                            let painted_shown =
+                                painted.read_with(cx, |cursor, cx| cursor.is_visible(cx));
+                            assert_eq!(
+                                painted_shown, shown,
+                                "{policy:?} at {at} ms (after {step:?})"
+                            );
+                        }
+                    }
+                    // Both cursors observe the theme's policy.
+                    Policy(policy) => {
+                        cx.update(|cx| set_cursor_blink(policy, cx));
+                        cx.run_until_parked();
+                        actions += 1;
+                    }
+                    _ => {
+                        act(&timer, cx);
+                        act(&painted, cx);
+                        cx.run_until_parked();
+                        actions += 1;
+                    }
+                }
+            }
+            assert!(
+                notifications.get() <= actions,
+                "{policy:?}: {} notifications for {actions} actions",
+                notifications.get()
+            );
+        }
     }
 
     #[gpui::test]

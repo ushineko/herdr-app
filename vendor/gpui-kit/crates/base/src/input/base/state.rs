@@ -974,7 +974,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Build the engine. Each mode's own `new` sets its layout on top of this.
     fn new_in_mode(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
-        let blink_cursor = cx.new(BlinkCursor::new);
+        // HERDR (fork spec 006): the caret is painted as a blinking quad.
+        let blink_cursor = cx.new(BlinkCursor::painted);
         let undo_manager = UndoManager::new();
 
         let _subscriptions = vec![
@@ -989,7 +990,8 @@ impl<M: InputModeKind> InputBaseState<M> {
                     }
                 }
             }),
-            // Observe the blink cursor to repaint the view when it changes.
+            // Observe the blink cursor to repaint the view when it changes: on
+            // focus, blur and activity only, since a blink itself only presents.
             cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
             // Blink the cursor when the window is active, pause when it's not.
             cx.observe_window_activation(window, |input, window, cx| {
@@ -4285,11 +4287,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.clamp_offset_to_visible_forward(offset)
     }
 
-    /// Returns the true to let InputElement to render cursor, when Input is focused and current BlinkCursor is visible.
+    /// Returns the true to let InputElement to render cursor, when Input is focused and its
+    /// BlinkCursor is running. HERDR (fork spec 006): whether the caret is shown at a given
+    /// moment is the painted blink's schedule.
     pub(crate) fn show_cursor(&self, window: &Window, cx: &App) -> bool {
         (self.focus_handle.is_focused(window) || M::is_context_menu_open(self, cx))
             && !self.disabled
-            && self.blink_cursor.read(cx).visible()
+            && self.blink_cursor.read(cx).blink().is_some()
             && window.is_window_active()
     }
 
@@ -11373,7 +11377,7 @@ mod tests {
             .advance_clock(std::time::Duration::from_millis(300));
         cx.run_until_parked();
         view.input.read_with(&cx, |state, cx| {
-            assert!(!state.blink_cursor.read(cx).visible());
+            assert!(!state.blink_cursor.read(cx).is_visible(cx));
         });
         // Copy consumes its shortcut without editing text or moving selections.
         for _ in 0..5 {
@@ -11386,9 +11390,123 @@ mod tests {
                 .advance_clock(std::time::Duration::from_millis(200));
             cx.run_until_parked();
             view.input.read_with(&cx, |state, cx| {
-                assert!(state.blink_cursor.read(cx).visible());
+                assert!(state.blink_cursor.read(cx).is_visible(cx));
             });
         }
+    }
+
+    // HERDR (fork spec 006): a focused input's caret blinks by presents alone.
+    // The view around the input is cached and must stay reused: a blink renders
+    // nothing and notifies nothing, and a frame drawn for something else
+    // replays the caret still blinking.
+    #[gpui::test]
+    fn test_a_blink_presents_without_rendering_the_cached_view_around_the_input(
+        cx: &mut TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        struct Panel {
+            input: Entity<crate::input::InputState>,
+            renders: Rc<Cell<usize>>,
+        }
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                div()
+                    .size_full()
+                    .child(crate::input::Input::new(&self.input))
+            }
+        }
+        struct Root(Entity<Panel>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    self.0
+                        .clone()
+                        .cached(gpui::StyleRefinement::default().size_full()),
+                )
+            }
+        }
+
+        cx.update(crate::init);
+        let renders = Rc::new(Cell::new(0));
+        let mut input = None;
+        let window = cx.open_window(size(px(400.), px(100.)), |window, cx| {
+            let state = cx.new(|cx| crate::input::InputState::new(window, cx));
+            input = Some(state.clone());
+            Root(cx.new(|_| Panel {
+                input: state,
+                renders: renders.clone(),
+            }))
+        });
+        let input = input.unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                input.update(cx, |state, cx| state.focus(window, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        // Test mode draws while effects flush; a frame request presents.
+        fn present(
+            vcx: &VisualTestContext,
+            window: gpui::WindowHandle<Root>,
+            cx: &mut TestAppContext,
+        ) -> (Vec<bool>, Option<web_time::Instant>) {
+            vcx.simulate_frame_request();
+            cx.run_until_parked();
+            window
+                .update(cx, |_, window, _| {
+                    (window.blinking_quads_shown(), window.blink_present_due())
+                })
+                .unwrap()
+        }
+        let (shown, due) = present(&vcx, window, cx);
+        assert_eq!(shown, [true], "one caret, shown at focus");
+        let started = cx.executor().now();
+        assert!(due.is_some(), "the caret's first change asks for a present");
+
+        let rendered = renders.get();
+        let notifications = Rc::new(Cell::new(0));
+        let count = notifications.clone();
+        let _subscription =
+            cx.update(|cx| cx.observe(&input, move |_, _| count.set(count.get() + 1)));
+
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            let due = window
+                .update(cx, |_, window, _| window.blink_present_due())
+                .unwrap()
+                .expect("a focused caret keeps a present due");
+            cx.executor()
+                .advance_clock(due.saturating_duration_since(cx.executor().now()));
+            cx.run_until_parked();
+            let (shown, _) = present(&vcx, window, cx);
+            seen.push(shown[0]);
+        }
+        assert_eq!(seen, [false, true, false, true, false, true]);
+        assert!(
+            cx.executor().now().saturating_duration_since(started) >= Duration::from_millis(2_500),
+            "each blink waits its interval"
+        );
+        assert_eq!(renders.get(), rendered, "a blink rendered the cached view");
+        assert_eq!(notifications.get(), 0, "a blink notified the input");
+
+        // A frame drawn for something else reuses the cached view, and the
+        // replayed caret keeps its schedule.
+        window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.run_until_parked();
+        let (shown, due) = present(&vcx, window, cx);
+        assert_eq!(renders.get(), rendered, "the cached view was rendered again");
+        assert_eq!(shown.len(), 1, "the replayed frame lost the caret");
+        assert!(due.is_some(), "the replayed caret stopped blinking");
+
+        // Blurring the window ends the blink: no caret, no present due.
+        vcx.deactivate_window();
+        cx.run_until_parked();
+        let (shown, due) = present(&vcx, window, cx);
+        assert!(shown.is_empty() && due.is_none(), "{shown:?} {due:?}");
     }
 
     #[gpui::test]
@@ -11406,7 +11524,7 @@ mod tests {
         };
         let visible = |cx: &mut VisualTestContext| {
             view.input
-                .read_with(cx, |state, cx| state.blink_cursor.read(cx).visible())
+                .read_with(cx, |state, cx| state.blink_cursor.read(cx).is_visible(cx))
         };
 
         // The press itself shows the caret, without waiting for the focus
@@ -11443,7 +11561,7 @@ mod tests {
         for action in 0..6 {
             cx.update(|_, cx| {
                 view.input.update(cx, |state, cx| {
-                    state.blink_cursor = cx.new(BlinkCursor::new);
+                    state.blink_cursor = cx.new(BlinkCursor::painted);
                     state.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
                 });
             });
@@ -11452,7 +11570,7 @@ mod tests {
                 .advance_clock(std::time::Duration::from_millis(500));
             cx.run_until_parked();
             view.input.read_with(&cx, |state, cx| {
-                assert!(!state.blink_cursor.read(cx).visible(), "action {action}");
+                assert!(!state.blink_cursor.read(cx).is_visible(cx), "action {action}");
             });
 
             cx.update(|window, cx| {
@@ -11465,7 +11583,7 @@ mod tests {
                         4 => state.replace_text_in_range(None, "x", window, cx),
                         _ => state.backspace(&Backspace, window, cx),
                     }
-                    assert!(state.blink_cursor.read(cx).visible(), "action {action}");
+                    assert!(state.blink_cursor.read(cx).is_visible(cx), "action {action}");
                 });
             });
         }
