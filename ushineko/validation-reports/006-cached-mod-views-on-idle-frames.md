@@ -65,3 +65,36 @@ too.
 
 "Stop the blink on deactivation" (2026-12-21) was dropped: the test above passes
 without it, so it changes nothing. Not committed.
+
+## R1 — why a blink lays out the whole chat (investigation, 2026-12-21)
+
+- `Input` (`gpui-kit/.../input/input/mod.rs` `RenderOnce`) returns its
+  `Entity<InputBaseState>`, so the input state is a child view: uncached, with a
+  node in the dispatch tree.
+- Each blink: `BlinkCursor` toggles `visible` and notifies. `InputBaseState`
+  observes it and notifies (`state.rs` ~993). `App::notify` passes the input
+  state's id to `WindowInvalidator::invalidate_view`. At the next draw,
+  `Window::mark_view_dirty` puts that view and every ancestor view in
+  `dirty_views` (`window.rs` ~2587, `view_path_reversed`). ushi-naruse's cached
+  view is an ancestor, so its `prepaint_view` misses (`dirty`), and its whole
+  subtree is laid out, prepainted and painted again.
+- Ancestors have to be dirtied in GPUI's model. A reused view replays index ranges
+  of the last frame (hitboxes, dispatch subtree, deferred draws, line layouts,
+  scene operations: `reuse_prepaint` / `reuse_paint`, `window.rs` ~4555 / ~4622),
+  and a child's output sits inside its ancestors' ranges. Giving the input its own
+  cached view does not change that. Replaying a parent's range with one fresh
+  child spliced in would change GPUI's core bookkeeping.
+- **Present-only animation already exists in the vendored GPUI.**
+  `Svg::with_timed_transformation` inserts a `MonochromeSprite` with a
+  `SpriteAnimation`. `Scene::replay` carries it into reused ranges, and
+  `Window::advance_scene_animations` sets its pose and alpha from the synced
+  animation clock right before a present. When only animations need a frame, the
+  frame loop (`window.rs` ~2110) presents without drawing: no layout, prepaint or
+  paint. Spinners use it.
+- The caret is a plain `paint_quad(fill(..))` in `InputElement::paint`
+  (`element.rs` ~4631), drawn when `show_cursor` (focused, window active,
+  `BlinkCursor::visible`).
+- Pacing: animation frames are rate-limited by a minimum interval
+  (`TimedTransformation::with_max_fps`, `frame_pacer.should_defer`, ~2013). They
+  are not scheduled at a given time, so at 2 frames a second a step change would
+  land up to one interval late, unevenly.
