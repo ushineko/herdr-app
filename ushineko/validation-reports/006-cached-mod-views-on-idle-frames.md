@@ -125,3 +125,23 @@ of that is the frame itself and 1.4 is laying the chat out again.
 Consequence for R1: a caret drawn outside the cached views, as spinners are, would
 still cost about 1.2 points at 2 frames a second, over AC3's 1 point. Whether a
 present-only frame (no draw) is much cheaper than 0.6 is not measured yet.
+
+## R1 — draw against present in a reused-view frame (2026-12-21, mac-laptop)
+
+Detached, no agent working before or after. `sample Herdr 10` with ushi-naruse
+swapped for the static stub, then for the spinner stub (as above). Main thread,
+outermost frames only:
+
+| | Samples | `Window::draw` | `Window::present` | Waiting (`mach_msg2_trap`) | QuickJS |
+|---|---|---|---|---|---|
+| static | 6,083 | 16 (0.3%) | 1 (0.0%) | 5,751 | 314 |
+| spin | 4,878 | 183 (3.8%) | 29 (0.6%) | 4,329 | 294 |
+
+The spinner's extra main-thread time is about 3.5% in `draw` and 0.6% in
+`present`. So presenting is about 14% of a reused-view frame on the main thread.
+`present` includes the Metal renderer (29 samples under `MetalRenderer`). The GPU
+and WindowServer are not counted here.
+
+From 0.6 points per frame a second, a present-only frame would cost about 0.1, so a
+caret blinking twice a second on present-only frames would cost about 0.2 points of
+app CPU. That would meet AC3 (at most 1 point), measured against the stub.
