@@ -87,9 +87,11 @@ still run them), terminals printing, toasts.
 
 - [x] AC1 R0's counts (per view: reused or missed, and why; what caused the frames)
   are in the validation report.
-- [ ] AC2 A test covers each cause fixed: a cached mod view stays reused on a frame
+- [x] AC2 A test covers each cause fixed: a cached mod view stays reused on a frame
   caused elsewhere (cursor blink, size observer, or whatever R0 found).
-  `cargo test` passes on mac-laptop, linux-desktop and win-vm.
+  `cargo test` passes on mac-laptop, linux-desktop and Windows. Windows is the
+  fork CI's windows-2022 job on the R1 commit, in place of win-vm (operator,
+  2026-12-22): win-vm has no checkout and no LLVM.
 - [x] AC3 With no agent working on mac-laptop, ushi-naruse costs at most 1 point of
   app CPU against the no-op stub (herdr-mods spec 039 AC5b). Measured detached,
   as in spec 039. 0.25 points on 2026-12-22 (validation report).

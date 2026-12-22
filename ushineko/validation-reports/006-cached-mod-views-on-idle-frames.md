@@ -1,6 +1,6 @@
 # Validation report — 006 cached mod views on idle frames
 
-Status: R0 done (2026-12-21, mac-laptop). R1 built and tested (present-only caret, below); AC3 met (2026-12-22); AC4 not checked yet; R2–R3 not started.
+Status: R0 done (2026-12-21, mac-laptop). R1 built and tested (present-only caret, below); AC2 and AC3 met (2026-12-22); AC4 not checked yet; R2–R3 not started.
 
 ## R0 — instrumentation
 
@@ -208,7 +208,13 @@ app CPU. That would meet AC3 (at most 1 point), measured against the stub.
     pass. herdr-shell 742 passed, 1 failed: `a_readonly_script_editor_remains_selectable`,
     which failed before this work (it presses ctrl-c, which is not copy on macOS).
   - mac-laptop, `cargo build --release --locked`: builds.
-  - win-vm: not run yet (AC2).
+  - Windows: the fork CI on 1d536cb (run 51017114548), job `platform-tests
+    (windows-2022)`, passed: `cargo test --locked -p herdr-app`, every test
+    target except `shot_pixels`, plus the binaries. It stands in for win-vm
+    (operator, 2026-12-22). The same run passed on ubuntu-22.04 and macos-15.
+    Its `dependencies` job (cargo-deny) fails on advisories for `p521` and
+    serde_json, and with it the summary job `test`. Both failed the same way on
+    the commit before R1.
 
 ## R1 — AC3 measured (2026-12-22, mac-laptop)
 
