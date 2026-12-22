@@ -1,6 +1,6 @@
 # Validation report — 006 cached mod views on idle frames
 
-Status: R0 done (2026-12-21, mac-laptop). R1 built and tested (present-only caret, below); AC3 and AC4 not measured yet; R2–R3 not started.
+Status: R0 done (2026-12-21, mac-laptop). R1 built and tested (present-only caret, below); AC3 met (2026-12-22); AC4 not checked yet; R2–R3 not started.
 
 ## R0 — instrumentation
 
@@ -209,3 +209,38 @@ app CPU. That would meet AC3 (at most 1 point), measured against the stub.
     which failed before this work (it presses ctrl-c, which is not copy on macOS).
   - mac-laptop, `cargo build --release --locked`: builds.
   - win-vm: not run yet (AC2).
+
+## R1 — AC3 measured (2026-12-22, mac-laptop)
+
+The R1 release build installed, Herdr restarted without `HERDR_APP_CACHE_TRACE`,
+a chat's message box focused and the window in front. Detached, as in herdr-mods
+spec 039: 0 agents working before and after.
+
+**Main thread, 10 s `sample` with the real ushi-naruse,** against the static stub's
+sample from the earlier R1 section (no caret):
+
+| | Samples | `Window::draw` | `Window::present` | Waiting | QuickJS |
+|---|---|---|---|---|---|
+| ushi-naruse, caret blinking | 5,686 | 14 | 6 | 5,406 | 255 |
+| static stub | 6,083 | 16 | 1 | 5,751 | 314 |
+
+Drawing is at the stub's level, and presenting goes up by a few samples: the
+blinks are present-only frames.
+
+**App CPU, `top` over 7 samples of 3 s per state:**
+
+| State | Herdr % | WindowServer % |
+|---|---|---|
+| ushi-naruse | 4.8 | 48.8 |
+| no-op stub | 4.2 | 48.3 |
+| no-op stub | 4.8 | 49.9 |
+| ushi-naruse | 4.7 | 48.4 |
+
+ushi-naruse 4.75 against the stub's 4.5: about **0.25 points** (it was 3.8 before
+R1). AC3 met.
+
+Two earlier runs that night are not counted:
+- 01:03, 40 s after the restart: 0.5 points, but the message box may not have been
+  focused yet.
+- 01:34: the operator unplugged a mirrored display during the run (Herdr's first
+  reading 8.3%, WindowServer down 12 points over the run).

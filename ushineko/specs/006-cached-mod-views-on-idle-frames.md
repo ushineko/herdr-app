@@ -90,9 +90,9 @@ still run them), terminals printing, toasts.
 - [ ] AC2 A test covers each cause fixed: a cached mod view stays reused on a frame
   caused elsewhere (cursor blink, size observer, or whatever R0 found).
   `cargo test` passes on mac-laptop, linux-desktop and win-vm.
-- [ ] AC3 With no agent working on mac-laptop, ushi-naruse costs at most 1 point of
+- [x] AC3 With no agent working on mac-laptop, ushi-naruse costs at most 1 point of
   app CPU against the no-op stub (herdr-mods spec 039 AC5b). Measured detached,
-  as in spec 039.
+  as in spec 039. 0.25 points on 2026-12-22 (validation report).
 - [ ] AC4 Real window, mac-laptop: typing in a chat, selecting text, hovering
   buttons, scrolling a chat and a spinner while an agent works all look as
   before.
