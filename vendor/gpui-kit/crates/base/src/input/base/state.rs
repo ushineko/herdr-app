@@ -2625,7 +2625,12 @@ impl<M: InputModeKind> InputBaseState<M> {
             // Single line input or submit-on-enter: just emit the event
             // (e.g.: in a dialog to confirm, or a chat textarea to send).
             self.undo_manager.break_transaction_coalescing();
-            cx.propagate();
+            // HERDR: a multi-line input that submits on enter keeps the key. Propagated,
+            // the keystroke went unhandled and its "\n" arrived as typed text, so Enter
+            // broke the line at the cursor before the submit (a chat sent it so).
+            if !self.is_multi_line() {
+                cx.propagate();
+            }
         }
 
         cx.emit(InputEvent::PressEnter {

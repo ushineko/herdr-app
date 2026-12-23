@@ -5601,6 +5601,75 @@ export default class Note extends View {
     draw(&mut context, &view);
 }
 
+/// A chat box that sends on Enter: with `set_submit_on_enter(true)`, Enter in the
+/// middle of the text fires `submit` and leaves the text as it was, and Shift+Enter
+/// breaks the line there. Without it, Enter broke the line at the cursor and then
+/// fired `submit`, so a message edited in the middle was sent with a line break.
+#[gpui::test]
+fn a_textarea_that_submits_on_enter_breaks_lines_only_on_shift_enter(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { div, View } from "gpui-kit";
+import { Textarea, TextareaState } from "gpui-base";
+
+export default class Chat extends View {
+  init() {
+    this.sent = [];
+    this.box = TextareaState.new({ value: "nope, just push fixes" });
+    this.box.set_auto_grow(1, 10);
+    this.box.set_submit_on_enter(true);
+    this.box.on("submit", (e, cx) => { this.sent.push((e?.shift ? "shift:" : "") + this.box.value()); cx.notify(); });
+  }
+  render() {
+    return div().child(Textarea.new(this.box)).child("sent=" + JSON.stringify(this.sent));
+  }
+}
+"#;
+    let view_type = runtime.load_source("submit-on-enter", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+    let (_root, context) = cx.add_window_view(move |window, cx| {
+        let object = runtime_for_view
+            .instantiate(&view_type, window, cx)
+            .expect("instantiate");
+        let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
+        crate::root::ShellRoot::new(view.into(), window, cx)
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+
+    let state = runtime.entities().first_textarea().expect("the script's textarea");
+    context.update(|window, cx| {
+        state.update(cx, |state, cx| {
+            state.focus(window, cx);
+            // The cursor after "just ", as a click there leaves it.
+            state.set_selected_range(11..11, cx);
+        });
+    });
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let value = |context: &mut VisualTestContext| context.update(|_, cx| state.read(cx).value().to_string());
+    let presses = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = Rc::clone(&presses);
+    let _subscription = context.update(|_, cx| {
+        cx.subscribe(&state, move |_, event: &gpui_base::input::InputEvent, _| {
+            if let gpui_base::input::InputEvent::PressEnter { shift, .. } = event {
+                seen.borrow_mut().push(*shift);
+            }
+        })
+    });
+
+    context.simulate_keystrokes("enter");
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(value(context), "nope, just push fixes", "Enter must send, not break the line");
+
+    context.simulate_keystrokes("shift-enter");
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(value(context), "nope, just \npush fixes", "Shift+Enter breaks the line at the cursor");
+
+    assert_eq!(*presses.borrow(), vec![false, true], "both still fire submit, Shift+Enter with shift");
+}
+
 // HERDR: exercise editor exports, retained value/events, and materialization beside an input.
 #[gpui::test]
 fn an_editor_holds_highlighted_code_beside_an_input(cx: &mut TestAppContext) {

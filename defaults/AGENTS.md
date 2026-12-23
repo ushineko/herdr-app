@@ -1385,7 +1385,9 @@ that reports no left button.
 them. Text states (`InputState`, `TextareaState`, `EditorState`) take the
 keyboard with `focus()` and give it back with `blur()`. Herdr then hands the
 keyboard to the dialog or pane, and the field stays usable. `release()` frees
-the state. Text: `TextView.markdown(id, text)` renders Markdown.
+the state. A `TextareaState` fires `submit` on Enter and also breaks the line,
+unless `set_submit_on_enter(true)`: then Enter only submits and Shift+Enter
+breaks the line (a chat box that sends on Enter wants this). Text: `TextView.markdown(id, text)` renders Markdown.
 `.raw_html(false)` shows embedded HTML tags and blocks as literal text.
 Markdown autolinks stay clickable. With
 `.selectable(true)`, `.on_selection_change((s, cx) => …)` gets a settled

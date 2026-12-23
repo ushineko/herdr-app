@@ -1196,6 +1196,15 @@ impl EntityStore {
     /// follows never entered the VM — which is the whole claim of this
     /// binding, and is not observable from the script side.
     #[cfg(test)]
+    /// For the test that types Enter into a script's textarea.
+    #[cfg(test)]
+    pub(crate) fn first_textarea(&self) -> Option<Entity<TextareaState>> {
+        self.records.values().find_map(|stored| match &stored.record {
+            Record::Textarea { state, .. } => Some(state.clone()),
+            _ => None,
+        })
+    }
+
     pub(crate) fn first_otp(&self) -> Option<Entity<OtpState>> {
         self.records
             .values()
