@@ -10533,6 +10533,38 @@ export default class Probe extends View { render() { return div().child("probe")
     }
 
     #[test]
+    fn an_adopted_split_beside_another_member_leaves_that_member_whole() {
+        // linux-desktop, t54: the adoption split the tab's own terminal, not the chat.
+        use crate::{layout::{Axis, Node}, model::{self, Model, Restack, Tab}};
+        let mut model = Model::default();
+        let mut tab = Tab::new("tab", "", "zsh", "t1");
+        tab.root = Node::container("tab", Axis::Column, vec![model::pane("zsh", "t1")]);
+        model.add_space("space", "", "/work", tab);
+        assert!(model.stack_with("zsh", model::pane("chat", "tc"), true));
+        assert!(model.tab_mut("tab").unwrap().root.split("zsh", Axis::Row, model::pane("adopt:p:t2", "t2"), "adopt:s:t2".into()));
+        assert_eq!(model.restack("t2", "chat", "agent", false), Restack::Moved);
+        let (_, members) = model.stack_place("zsh").expect("zsh is a member again");
+        assert_eq!(members, vec!["zsh", "chat", "agent"]);
+        assert!(model.tab("tab").unwrap().root.find("adopt:s:t2").is_none());
+    }
+
+    #[test]
+    fn an_emptied_adoption_split_leaves_its_stack() {
+        use crate::{layout::{Axis, Node}, model::{self, Model, Tab}};
+        let mut model = Model::default();
+        let mut tab = Tab::new("tab", "", "zsh", "t1");
+        tab.root = Node::container("tab", Axis::Column, vec![model::pane("zsh", "t1")]);
+        model.add_space("space", "", "/work", tab);
+        assert!(model.stack_with("zsh", model::pane("chat", "tc"), true));
+        assert!(model.tab_mut("tab").unwrap().root.split("chat", Axis::Row, model::pane("adopt:p:t2", "t2"), "adopt:s:t2".into()));
+        model.remove_pane("chat");
+        model.remove_pane("adopt:p:t2");
+        let root = &model.tab("tab").unwrap().root;
+        assert!(root.find("adopt:s:t2").is_none(), "no empty member left to show");
+        assert_eq!(model.pane_of("t1").as_deref(), Some("zsh"));
+    }
+
+    #[test]
     fn a_stack_placement_moved_on_purpose_or_gone_is_left_alone() {
         use crate::{layout::{Axis, Node}, model::{self, Model, Restack, Tab}};
         let mut model = Model::default();

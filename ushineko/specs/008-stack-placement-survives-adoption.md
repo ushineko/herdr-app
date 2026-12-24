@@ -30,12 +30,16 @@ window wrote first, the stack placement was lost.
   way to the pane it held. The new layout is written.
 - **R3.** A terminal placed elsewhere on purpose (not an adopted pane), parked, ended,
   or whose stack is gone, is left alone and forgotten.
+- **R4.** The split an adoption made around any member (not only `target`) gives way
+  to the member it still holds. An emptied adoption split (`adopt:s:`) leaves its
+  stack, the stack showing its neighbour: it showed nothing ("a dead chat tab").
 
 ## Acceptance criteria
 
 - [x] AC1 Model tests: an adopted split inside a stack member goes back as a member
   after the chat, the chat still shown; a pane placed on purpose, no pane yet, or a
-  stack gone change nothing.
+  stack gone change nothing; a split around another member leaves it whole; an
+  emptied adoption split leaves its stack.
 - [x] AC2 `cargo test` (herdr-app) passes on mac-laptop.
 - [ ] AC3 Real window, linux-desktop with mac-laptop's window open: a new chat from a
   pane's + has its agent in the chat's stack, not split beside it.

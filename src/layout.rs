@@ -1076,14 +1076,24 @@ fn remove_inner(node: &mut Node, id: &str) -> Option<Node> {
 
 fn collapse(node: &mut Node) {
     // A stack's children are tabs: they keep their identity even with one
-    // pane or none (the owner decides when a tab closes).
-    let in_stack = matches!(node.kind, Kind::Stack { .. });
+    // pane or none (the owner decides when a tab closes). Not the split an
+    // adoption made in one (ushineko spec 008): emptied, it shows nothing.
+    if let Kind::Stack { children, active, .. } = &mut node.kind {
+        for n in children.iter_mut() {
+            collapse(n);
+        }
+        let husk = |n: &Node| n.children().is_empty() && matches!(n.kind, Kind::Row { .. } | Kind::Column { .. })
+            && n.id.rsplit_once('/').map_or(n.id.as_str(), |(_, l)| l).starts_with("adopt:s:");
+        if let Some(i) = active.as_deref().and_then(|a| children.iter().position(|c| c.id == a)).filter(|&i| husk(&children[i])) {
+            // The neighbor that slides into its place (else the one before) is shown.
+            *active = children[i + 1..].iter().find(|c| !husk(c)).or_else(|| children[..i].iter().rev().find(|c| !husk(c))).map(|c| c.id.clone());
+        }
+        children.retain(|c| !husk(c));
+        return;
+    }
     if let Some(c) = node.children_mut() {
         for n in c.iter_mut() {
             collapse(n);
-        }
-        if in_stack {
-            return;
         }
         // Rows/columns emptied by removals vanish; ones left with one child give way to it.
         c.retain(|n| !(matches!(n.kind, Kind::Row { .. } | Kind::Column { .. }) && n.children().is_empty()));

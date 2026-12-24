@@ -406,12 +406,17 @@ impl Model {
         if self.member_with(&have, target) { return Restack::Done; }
         let local = have.split_once('/').map_or(have.as_str(), |(_, l)| l);
         if !local.starts_with("adopt:p:") { return Restack::Gone; }
+        // The split adoption made may hold any pane of the tab, not only `target`: the
+        // row it leaves gives way to the pane it still holds.
+        let left = self.tab_of(&have).and_then(|c| c.root.parent_of(&have)).filter(|p| p.children().len() == 2)
+            .and_then(|p| p.children().iter().find(|c| c.id != have).map(|c| c.id.clone()));
         self.remove_pane(&have);
-        if let Some(c) = self.tab_of_mut(target)
-            && let Some(old) = c.root.unwrap_member(target)
+        if let Some(left) = left
+            && let Some(c) = self.tab_of_mut(&left)
+            && let Some(old) = c.root.unwrap_member(&left)
         {
             for shown in c.doc_active.values_mut() {
-                if *shown == old { *shown = target.to_owned(); }
+                if *shown == old { *shown = left.clone(); }
             }
         }
         if self.stack_with(target, crate::model::pane(pane, address), show) { Restack::Moved } else { Restack::Gone }

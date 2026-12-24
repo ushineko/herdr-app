@@ -29,12 +29,23 @@ conflict ("Layout changed elsewhere").
   write of this window holding it is accepted, or when it is `Gone` (parked, ended,
   placed on purpose, stack closed).
 
+## Follow-up (linux-desktop, 11:43, first build)
+
+The first build moved `t54` back, but its adoption had split the tab's own terminal
+(`t2n`), not the chat: `t2n` stayed wrapped in `adopt:s:t54` as an extra member. An
+older `adopt:s:t52`, emptied when its panes closed, was the stack's shown member and
+drew nothing. Now `restack` unwraps the split it emptied, whichever member it held,
+and `collapse` drops an emptied `adopt:s:` split from a stack (other stack members keep
+their identity, as before).
+
 ## Tests
 
 - New: `a_stack_placement_adopted_by_another_screen_goes_back_into_its_stack`,
   `a_stack_placement_moved_on_purpose_or_gone_is_left_alone` (window.rs tests; the
-  real `adopt_layout` makes the split). Both pass.
-- mac-laptop `cargo test --locked --no-fail-fast -p herdr-app`: 743 passed, 0 failed
+  real `adopt_layout` makes the split); `an_adopted_split_beside_another_member_leaves_that_member_whole`,
+  `an_emptied_adoption_split_leaves_its_stack`. All pass; the last two fail without
+  their change.
+- mac-laptop `cargo test --locked --no-fail-fast -p herdr-app`: 745 passed, 0 failed
   (unit), integration binaries all pass (api_lock 2, others 1–2 each).
 - Two windows racing aren't reproduced in a test: AC3 is the real-window check.
 
