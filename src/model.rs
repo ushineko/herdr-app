@@ -394,6 +394,37 @@ impl Model {
         true
     }
 
+    /// Where terminal `address`, asked into the stack of `target` as pane `pane`
+    /// (terminal.keep, place "stack"), is now, and the move that puts it there
+    /// (ushineko spec 008). Another window seeing its labels before this one's layout
+    /// adopts it, split beside a pane of the tab; whichever layout is written last
+    /// stays. An adopted pane goes into the stack, the stack showing what it showed
+    /// (`show`: the new member).
+    pub fn restack(&mut self, address: &str, target: &str, pane: &str, show: bool) -> Restack {
+        if self.tab_of(target).is_none() { return Restack::Gone; }
+        let Some(have) = self.pane_of(address) else { return Restack::Waiting };
+        if self.member_with(&have, target) { return Restack::Done; }
+        let local = have.split_once('/').map_or(have.as_str(), |(_, l)| l);
+        if !local.starts_with("adopt:p:") { return Restack::Gone; }
+        self.remove_pane(&have);
+        if let Some(c) = self.tab_of_mut(target)
+            && let Some(old) = c.root.unwrap_member(target)
+        {
+            for shown in c.doc_active.values_mut() {
+                if *shown == old { *shown = target.to_owned(); }
+            }
+        }
+        if self.stack_with(target, crate::model::pane(pane, address), show) { Restack::Moved } else { Restack::Gone }
+    }
+
+    /// Whether `pane` is a member of the stack `target` belongs to (not inside one).
+    fn member_with(&self, pane: &str, target: &str) -> bool {
+        let Some(c) = self.tab_of(pane) else { return false };
+        let slot = c.root.slot_of(pane);
+        slot != pane && c.root.find(target).is_some() && c.root.slot_of(target) == slot
+            && c.root.parent_of(pane).is_some_and(|p| p.id == slot)
+    }
+
     /// Shows a stack's member in this window without moving the keyboard to another
     /// place: if the keyboard is in that stack, it goes to the member shown now.
     pub fn show_pane(&mut self, pane: &str) -> bool {
@@ -776,6 +807,19 @@ impl Model {
     }
 
 
+}
+
+/// What `Model::restack` found (ushineko spec 008).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Restack {
+    /// The terminal is a member of the stack.
+    Done,
+    /// It was adopted beside it and is now a member.
+    Moved,
+    /// It has no pane yet.
+    Waiting,
+    /// The stack is gone, or the terminal was put somewhere on purpose: nothing to do.
+    Gone,
 }
 
 pub fn pane(id: &str, address: &str) -> Node {

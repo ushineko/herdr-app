@@ -815,6 +815,22 @@ impl Node {
         changed
     }
 
+    /// A stack member left as a row or column holding only `id` (a pane split off it
+    /// went) gives way to `id`, the stack showing `id` where it showed the member
+    /// (ushineko spec 008). The member's old id, when it gave way.
+    pub fn unwrap_member(&mut self, id: &str) -> Option<String> {
+        let member = self.parent_of(id).filter(|p| matches!(p.kind, Kind::Row { .. } | Kind::Column { .. }) && p.children().len() == 1)?.id.clone();
+        let stack = self.parent_of(&member).filter(|s| matches!(s.kind, Kind::Stack { .. }))?.id.clone();
+        let Kind::Stack { children, active, .. } = &mut self.find_mut(&stack)?.kind else { return None };
+        let slot = children.iter_mut().find(|c| c.id == member)?;
+        let size = slot.size;
+        let mut only = slot.children_mut()?.remove(0);
+        only.size = size;
+        *slot = only;
+        if active.as_deref() == Some(member.as_str()) { *active = Some(id.to_owned()); }
+        Some(member)
+    }
+
     /// The place pane `id` takes in this tree: the nested-tab stack it belongs
     /// to (the nearest below the root), else itself. Split, swap, move and zoom
     /// act on it (ushineko spec 001, R6).

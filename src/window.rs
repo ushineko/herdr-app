@@ -350,6 +350,16 @@ enum TerminalChange {
     Park,
 }
 
+/// A stack placement terminal.keep asked for (ushineko spec 008): pane `pane` as a
+/// member of `target`'s stack, shown when `show`. Kept until a layout this window
+/// wrote has it, so another window's adoption written over it is undone.
+#[derive(Clone)]
+struct KeptStack {
+    target: String,
+    pane: String,
+    show: bool,
+}
+
 struct PendingTerminalChange {
     change: TerminalChange,
     reply: std::sync::mpsc::Receiver<Result<(), String>>,
@@ -544,6 +554,8 @@ pub struct AppWindow {
     /// Closed terminals stay excluded until kill completes and a listing drops them.
     closing_terminals: HashMap<String, bool>,
     pending_terminals: std::collections::BTreeMap<String, PendingTerminalChange>,
+    /// By terminal address (ushineko spec 008).
+    kept_stacks: std::collections::BTreeMap<String, KeptStack>,
     /// Each machine owns a document; the empty key is this core.
     documents: std::collections::BTreeMap<String, crate::mirror_sync::Slot>,
     initial_view: Option<crate::mirror::View>,
@@ -679,6 +691,7 @@ impl AppWindow {
             changing_terminals: HashSet::new(),
             closing_terminals: HashMap::new(),
             pending_terminals: Default::default(),
+            kept_stacks: Default::default(),
             documents: {
                 let mut local = crate::mirror_sync::Slot::default();
                 local.connection(true, None, None);
@@ -2476,6 +2489,7 @@ impl AppWindow {
             d.iter().map(|(m, s)| (m.clone(), s.connected, s.available, s.blocked, s.error.clone(), s.layout())).collect::<Vec<_>>()
         };
         let (listing, was) = (results.is_empty(), shown(&self.documents));
+        let written = results.iter().any(|(_, r)| matches!(r, Outcome::Written(..)));
         for (machine, result) in results {
             let Some(slot) = self.documents.get_mut(&machine) else { continue };
             let first = slot.document.is_none();
@@ -2526,6 +2540,12 @@ impl AppWindow {
             if conflict {
                 self.layout_notice("Layout changed elsewhere", "The other screen's layout is shown.", window, cx);
             }
+        }
+        // Spec 008: a stack placement another window's adoption overwrote goes back
+        // into its stack (and is written again); one a write of ours holds is done.
+        if (changed || written) && self.restack_kept(written) {
+            changed = true;
+            self.flush_documents(false, window, cx);
         }
         if let Some(machines) = machines {
             // Temporary machines are agents' short-lived sandboxes: the app leaves them out.
@@ -2842,11 +2862,35 @@ impl AppWindow {
                 }).collect::<Vec<_>>();
                 if !verified.is_empty() {
                     this.adopt(verified);
+                    this.restack_kept(false);
                     this.sync(window, cx);
                     this.flush_documents(false, window, cx);
                 }
             });
         }).detach();
+    }
+
+    /// Puts each terminal terminal.keep asked into a stack back there when another
+    /// window's adoption split it beside instead (ushineko spec 008). `confirmed`: a
+    /// layout this window wrote was just accepted, so a placement it holds is done.
+    /// Whether the model changed.
+    fn restack_kept(&mut self, confirmed: bool) -> bool {
+        let mut changed = false;
+        let kept: Vec<(String, KeptStack)> = self.kept_stacks.iter().map(|(a, k)| (a.clone(), k.clone())).collect();
+        for (address, k) in kept {
+            let found = if self.live.contains_key(&address) {
+                self.model.restack(&address, &k.target, &k.pane, k.show)
+            } else {
+                crate::model::Restack::Gone
+            };
+            match found {
+                crate::model::Restack::Moved => changed = true,
+                crate::model::Restack::Done if confirmed => { self.kept_stacks.remove(&address); }
+                crate::model::Restack::Gone => { self.kept_stacks.remove(&address); }
+                _ => {}
+            }
+        }
+        changed
     }
 
     fn adopt(&mut self, verified: Vec<Adoption>) {
@@ -3311,6 +3355,7 @@ impl AppWindow {
 
     /// Parking changes labels/keep in the background; only a successful reply removes the pane.
     fn park_terminal(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        self.kept_stacks.remove(addr);
         self.require_document(addr.split_once('/').map(|(m, _)| m))?;
         if self.changing_terminals.contains(addr) { return Err("This terminal already has a pane change in progress.".into()); }
         self.start_terminal_change(addr.to_owned(), TerminalChange::Park, window, cx);
@@ -3366,6 +3411,9 @@ impl AppWindow {
                     }
                     return;
                 }
+                if let (Some(show), Some(target)) = (stack, target.as_ref().filter(|p| self.model.tab_of(p).is_some_and(|t| t.id == tab))) {
+                    self.kept_stacks.insert(address.clone(), KeptStack { target: target.clone(), pane: pane.clone(), show });
+                }
                 if self.model.pane_of(&address).is_none() {
                     let destination = target.filter(|p| self.model.tab_of(p).is_some_and(|t| t.id == tab))
                         .or_else(|| self.model.tab(&tab).and_then(|t| t.root.panes().first().map(|p| p.id.clone())));
@@ -3378,6 +3426,8 @@ impl AppWindow {
                         self.model.add_tab(&space, Tab::new(&tab, &name, &pane, &address));
                     }
                 }
+                // Adopted by another window before this one's layout came (spec 008).
+                self.restack_kept(false);
                 if stack != Some(false) && let Some(pane) = self.model.pane_of(&address) { self.model.focus_pane(&pane); }
             }
             TerminalChange::Park => {
@@ -10455,6 +10505,46 @@ export default class Probe extends View { render() { return div().child("probe")
         let expected = crate::mirror::Document::capture(&model, None);
         super::adopt_layout(&mut model, "t2", "space", Some("other"), || "/work".into());
         assert_eq!(expected, crate::mirror::Document::capture(&model, None));
+    }
+
+    #[test]
+    fn a_stack_placement_adopted_by_another_screen_goes_back_into_its_stack() {
+        // ushineko spec 008: a new chat's agent, asked into the chat's stack, was
+        // adopted by another window first: split beside the chat inside the stack.
+        use crate::{layout::{Axis, Node}, model::{self, Model, Restack, Tab}};
+        let mut model = Model::default();
+        let mut tab = Tab::new("tab", "", "zsh", "t1");
+        tab.root = Node::container("tab", Axis::Column, vec![model::pane("zsh", "t1")]);
+        model.add_space("space", "", "/work", tab);
+        assert!(model.stack_with("zsh", model::pane("chat", "tc"), true));
+        super::adopt_layout(&mut model, "t2", "space", Some("tab"), || "/work".into());
+        let adopted = model.pane_of("t2").unwrap();
+        assert!(adopted.starts_with("adopt:p:"), "{adopted}");
+        assert!(model.stack_place(&adopted).is_none_or(|(_, ids)| !ids.contains(&adopted)), "split inside a member");
+
+        assert_eq!(model.restack("t2", "chat", "agent", false), Restack::Moved);
+        let (_, members) = model.stack_place("agent").expect("the agent is a member");
+        assert_eq!(members, vec!["zsh", "chat", "agent"], "after the chat, the split gone");
+        assert_eq!(model.pane_of("t2").as_deref(), Some("agent"));
+        assert!(model.tab("tab").unwrap().root.find(&adopted).is_none());
+        let stack = model.tab("tab").unwrap().root.slot_of("chat");
+        assert_eq!(model.tab("tab").unwrap().root.stack_info("chat").map(|(id, _, shown)| (id, shown)), Some((stack, true)), "the chat still shown");
+        assert_eq!(model.restack("t2", "chat", "agent", false), Restack::Done);
+    }
+
+    #[test]
+    fn a_stack_placement_moved_on_purpose_or_gone_is_left_alone() {
+        use crate::{layout::{Axis, Node}, model::{self, Model, Restack, Tab}};
+        let mut model = Model::default();
+        let mut tab = Tab::new("tab", "", "zsh", "t1");
+        tab.root = Node::container("tab", Axis::Column, vec![model::pane("zsh", "t1")]);
+        model.add_space("space", "", "/work", tab);
+        assert!(model.stack_with("zsh", model::pane("chat", "tc"), true));
+        assert_eq!(model.restack("t2", "chat", "agent", false), Restack::Waiting, "no pane yet");
+        model.split("zsh", Axis::Row, "mine", "t2");
+        assert_eq!(model.restack("t2", "chat", "agent", false), Restack::Gone, "a pane someone chose");
+        assert_eq!(model.pane_of("t2").as_deref(), Some("mine"));
+        assert_eq!(model.restack("t2", "nowhere", "agent", false), Restack::Gone);
     }
 
     #[test]
