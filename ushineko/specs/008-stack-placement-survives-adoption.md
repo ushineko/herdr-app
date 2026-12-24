@@ -4,7 +4,7 @@
 
 > Fork patch (ushineko/herdr-app), like specs 001–007.
 
-## Status: INCOMPLETE
+## Status: COMPLETE
 
 ## Context
 
@@ -43,8 +43,9 @@ window wrote first, the stack placement was lost.
   stack gone change nothing; a split around another member leaves it whole; an
   emptied adoption split leaves its stack.
 - [x] AC2 `cargo test` (herdr-app) passes on mac-laptop.
-- [ ] AC3 Real window, linux-desktop with mac-laptop's window open: a new chat from a
-  pane's + has its agent in the chat's stack, not split beside it.
+- [x] AC3 Real window, linux-desktop with mac-laptop's window open: a new chat from a
+  pane's + has its agent in the chat's stack, not split beside it (operator, on
+  50c0945: "works"; Close both left no wrapped or empty member).
 
 ## Rollback
 
