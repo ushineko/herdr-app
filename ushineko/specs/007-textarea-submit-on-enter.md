@@ -4,7 +4,7 @@
 
 > Fork patch (ushineko/herdr-app), like specs 001–006.
 
-## Status: INCOMPLETE
+## Status: COMPLETE
 
 ## Context
 
@@ -35,8 +35,9 @@ gpui-kit has `submit_on_enter` for this, but:
   breaks it at the cursor, both fire `submit`.
 - [x] AC2 `cargo test` (herdr-app, herdr-shell) passes on mac-laptop, and
   gpui-base on linux-desktop.
-- [ ] AC3 Real window: in a chat, Enter with the cursor mid-message sends it
-  unbroken; Shift+Enter breaks the line.
+- [x] AC3 Real window: in a chat, Enter with the cursor mid-message sends it
+  unbroken; Shift+Enter breaks the line (mac-laptop, 2026-12-24: "here is a test with
+  an edit in the middle should not be a broken line" arrived as one line).
 
 ## Rollback
 
