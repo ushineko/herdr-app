@@ -32,7 +32,9 @@ window wrote first, the stack placement was lost.
   or whose stack is gone, is left alone and forgotten.
 - **R4.** The split an adoption made around any member (not only `target`) gives way
   to the member it still holds. An emptied adoption split (`adopt:s:`) leaves its
-  stack, the stack showing its neighbour: it showed nothing ("a dead chat tab").
+  stack, the stack showing its neighbour: it showed nothing ("a dead chat tab"). One
+  left holding a single member gives way to it (an agent that ended left the zsh
+  member it was split beside wrapped).
 
 ## Acceptance criteria
 

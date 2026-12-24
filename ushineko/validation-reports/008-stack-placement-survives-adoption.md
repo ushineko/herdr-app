@@ -38,6 +38,13 @@ drew nothing. Now `restack` unwraps the split it emptied, whichever member it he
 and `collapse` drops an emptied `adopt:s:` split from a stack (other stack members keep
 their identity, as before).
 
+## Follow-up (linux-desktop, 12:1x, second build)
+
+`t57`'s adoption split wrapped the zsh member `t53`; when `t57` ended (Close both),
+`adopt:s:t57` was left holding `t53` alone, an extra layer. `collapse` now also lets
+a one-member `adopt:s:` split in a stack give way to that member, whichever path
+emptied it (`an_emptied_adoption_split_leaves_its_stack` extended). 745 passed.
+
 ## Tests
 
 - New: `a_stack_placement_adopted_by_another_screen_goes_back_into_its_stack`,

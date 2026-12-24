@@ -1077,7 +1077,8 @@ fn remove_inner(node: &mut Node, id: &str) -> Option<Node> {
 fn collapse(node: &mut Node) {
     // A stack's children are tabs: they keep their identity even with one
     // pane or none (the owner decides when a tab closes). Not the split an
-    // adoption made in one (ushineko spec 008): emptied, it shows nothing.
+    // adoption made in one (ushineko spec 008): emptied, it shows nothing; left
+    // with one, it is that one.
     if let Kind::Stack { children, active, .. } = &mut node.kind {
         for n in children.iter_mut() {
             collapse(n);
@@ -1089,6 +1090,17 @@ fn collapse(node: &mut Node) {
             *active = children[i + 1..].iter().find(|c| !husk(c)).or_else(|| children[..i].iter().rev().find(|c| !husk(c))).map(|c| c.id.clone());
         }
         children.retain(|c| !husk(c));
+        // One left in it (its terminal ended, or was moved back): the member it held.
+        for c in children.iter_mut() {
+            let adopted = c.id.rsplit_once('/').map_or(c.id.as_str(), |(_, l)| l).starts_with("adopt:s:");
+            if adopted && matches!(c.kind, Kind::Row { .. } | Kind::Column { .. }) && c.children().len() == 1 {
+                let (old, size) = (c.id.clone(), c.size);
+                let mut only = c.children_mut().expect("a row has children").remove(0);
+                only.size = size;
+                *c = only;
+                if active.as_deref() == Some(old.as_str()) { *active = Some(c.id.clone()); }
+            }
+        }
         return;
     }
     if let Some(c) = node.children_mut() {

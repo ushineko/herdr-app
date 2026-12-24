@@ -10561,6 +10561,14 @@ export default class Probe extends View { render() { return div().child("probe")
         model.remove_pane("adopt:p:t2");
         let root = &model.tab("tab").unwrap().root;
         assert!(root.find("adopt:s:t2").is_none(), "no empty member left to show");
+        // linux-desktop, t57: the agent ended, its adoption split held a zsh member.
+        assert!(model.stack_with("zsh", model::pane("chat2", "tc2"), false));
+        assert!(model.tab_mut("tab").unwrap().root.split("zsh", Axis::Row, model::pane("adopt:p:t3", "t3"), "adopt:s:t3".into()));
+        model.remove_pane("adopt:p:t3");
+        let root = &model.tab("tab").unwrap().root;
+        assert!(root.find("adopt:s:t3").is_none(), "the split gives way to the member it held");
+        let (_, members) = model.stack_place("zsh").expect("zsh a member of the stack again");
+        assert_eq!(members, vec!["zsh", "chat2"]);
         assert_eq!(model.pane_of("t1").as_deref(), Some("zsh"));
     }
 
