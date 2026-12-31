@@ -264,6 +264,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("theme", json!({ "background": "#111827", "foreground": "#f8fafc" })),
         ("themes", json!([{ "name": "graphite", "light": false, "colors": { "background": "#111827" } }])),
         ("fonts", json!(["Monospace", "Sans"])),
+        ("syntaxes", json!([{"name": "Rust", "extensions": ["rs"], "user": false}])),
         (
             "updates",
             json!({

@@ -394,6 +394,12 @@ export function themes(): { name: string; light: boolean; colors: Record<string,
 /** The font families on this machine, by name. */
 export function fonts(): string[];
 
+/** Fork patch (ushineko spec 009): the grammars `EditorState` highlights with, each with
+ *  the file extensions it claims (a `language` may be the name or an extension). `user`:
+ *  from `syntaxes/*.sublime-syntax` in the app's folder, read at start; those win over a
+ *  built-in grammar claiming the same name or extension. */
+export function syntaxes(): { name: string; extensions: string[]; user: boolean }[];
+
 /** Herdr's and herdr-core's versions and what's waiting. `app.updates`: false for a build from
  *  source (it never updates). `core.managed`: the package manager that owns the core (homebrew,
  *  nix, mise), which the app never updates. `checked`: unix seconds of the last successful

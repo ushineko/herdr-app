@@ -1405,7 +1405,10 @@ or editor with syntax highlighting, line numbers and folding. For Markdown
 source, set `language: "markdown"` or `"md"`. The `syntax` keys are `heading`,
 `strong`, `emphasis`, `code`, `quote`, `list`, and `link` (the URL). Use
 `theme()` colors for light and dark layouts. Built-in syntax colors use a
-dark-editor palette. Call
+dark-editor palette. A language outside the built-in grammars gets one from
+`syntaxes/<name>.sublime-syntax` in the app's folder (Sublime Text's format, read
+at start; restart after adding one); `syntaxes()` lists the grammars and the
+extensions each claims (fork patch, ushineko spec 009). Call
 `state.set_soft_wrap(wrap)` from a view callback to switch between wrapping
 long lines and scrolling sideways while keeping the editor's text and selection.
 Tab indents by 2 spaces. Set `tab_size` (1 to 16) for the number of spaces per

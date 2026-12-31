@@ -1676,6 +1676,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("home", |_| Ok(home().to_string_lossy().into_owned().into()))
         .function("appHome", |_| Ok(app_dir().to_string_lossy().into_owned().into()))
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
+        // Fork patch (ushineko spec 009): the editor's grammars, built-in and from syntaxes/.
+        .function("syntaxes", |_| Ok(to_host(&json!(herdr_shell::syntaxes()))))
         .function("updates", |_| Ok(to_host(&crate::update::status())))
         .function("presentUpdateNotes", |a| {
             crate::update_notes::presented(&strings(a.get(0)));
@@ -1960,6 +1962,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
 
 /// The runtime's base layer, themed from settings.json.
 pub fn init(cx: &mut App) {
+    // Fork patch (ushineko spec 009): extra editor grammars, read at the first highlight.
+    herdr_shell::set_user_syntax_dir(app_dir().join("syntaxes"));
     herdr_shell::init(cx);
     apply_theme(cx);
 }

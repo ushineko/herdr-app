@@ -1,18 +1,104 @@
 // HERDR: built-in pure-Rust syntax highlighting for script editors, adapted from Base's showcase.
-use std::{collections::HashMap, ops::Range, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{LazyLock, OnceLock},
+};
 
 use gpui::{Context, HighlightStyle, SharedString, Window};
 use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
 };
 use syntect::{
-    parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet},
+    parsing::{ParseState, Scope, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet},
     util::LinesWithEndings,
 };
 
 /// Loading the default syntax definitions deserializes a few megabytes, so share
 /// one set across every highlighter instance.
-static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(|| {
+    let (set, user) = load_syntax_set(USER_SYNTAX_DIR.get().map(PathBuf::as_path));
+    let _ = USER_SYNTAXES.set(user);
+    set
+});
+
+/// HERDR (ushineko spec 009): a folder of extra `*.sublime-syntax` grammars, read
+/// when the first editor highlights. Set by the host before that.
+static USER_SYNTAX_DIR: OnceLock<PathBuf> = OnceLock::new();
+/// The names of the grammars that came from that folder.
+static USER_SYNTAXES: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Names the folder of extra grammars. Only the first call counts, and only
+/// before the first highlight.
+pub fn set_user_syntax_dir(dir: PathBuf) {
+    let _ = USER_SYNTAX_DIR.set(dir);
+}
+
+/// A grammar the editor highlights with.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SyntaxInfo {
+    pub name: String,
+    pub extensions: Vec<String>,
+    /// From the grammar folder, not built in.
+    pub user: bool,
+}
+
+/// Every grammar the editor has, built-in ones first.
+pub fn syntaxes() -> Vec<SyntaxInfo> {
+    let set = &*SYNTAX_SET;
+    let user = USER_SYNTAXES.get().map(Vec::as_slice).unwrap_or_default();
+    set.syntaxes()
+        .iter()
+        .enumerate()
+        .map(|(index, syntax)| SyntaxInfo {
+            name: syntax.name.clone(),
+            extensions: syntax.file_extensions.clone(),
+            // A built-in grammar may share a user grammar's name: the user ones come last.
+            user: index >= set.syntaxes().len() - user.len(),
+        })
+        .collect()
+}
+
+/// The default grammars plus the `*.sublime-syntax` files in `dir`, in name order,
+/// and the names of those added. A file that can't be read or parsed is skipped.
+/// No folder, or nothing in it: the defaults alone, as loaded without one.
+fn load_syntax_set(dir: Option<&Path>) -> (SyntaxSet, Vec<String>) {
+    let defaults = SyntaxSet::load_defaults_newlines();
+    let Some(entries) = dir.and_then(|dir| std::fs::read_dir(dir).ok()) else {
+        return (defaults, Vec::new());
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "sublime-syntax"))
+        .collect();
+    files.sort();
+    let definitions: Vec<SyntaxDefinition> = files
+        .iter()
+        .filter_map(|path| {
+            let stem = path.file_stem().and_then(|stem| stem.to_str());
+            let loaded = std::fs::read_to_string(path)
+                .map_err(|e| e.to_string())
+                .and_then(|text| SyntaxDefinition::load_from_str(&text, true, stem).map_err(|e| e.to_string()));
+            match loaded {
+                Ok(definition) => Some(definition),
+                Err(error) => {
+                    tracing::warn!("syntax grammar {} skipped: {error}", path.display());
+                    None
+                }
+            }
+        })
+        .collect();
+    if definitions.is_empty() {
+        return (defaults, Vec::new());
+    }
+    let names = definitions.iter().map(|definition| definition.name.clone()).collect();
+    let mut builder = defaults.into_builder();
+    for definition in definitions {
+        builder.add(definition);
+    }
+    (builder.build(), names)
+}
 
 /// A small, WASM-compatible example adapter for Base's parser-independent
 /// highlighting API. Syntect identifies scopes; the application-owned resolver
@@ -344,6 +430,44 @@ mod tests {
         assert!(find_syntax("rust").is_some());
         assert!(find_syntax("rs").is_some());
         assert!(find_syntax("unknown-language").is_none());
+    }
+
+    #[test]
+    fn grammars_from_the_folder_load_and_broken_ones_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("toy.sublime-syntax"),
+            "%YAML 1.2\n---\nname: Toy\nscope: source.toy\nfile_extensions: [toy]\ncontexts:\n  main:\n    - match: '\\bneeds\\b'\n      scope: keyword.other.toy\n    - match: '\"'\n      push:\n        - meta_scope: string.quoted.toy\n        - match: '\"'\n          pop: true\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("broken.sublime-syntax"), "name: [unclosed\n").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "not a grammar").unwrap();
+
+        let (set, user) = load_syntax_set(Some(dir.path()));
+        assert_eq!(user, vec!["Toy".to_string()]);
+        let toy = set.find_syntax_by_extension("toy").expect("found by extension");
+        assert_eq!(toy.name, "Toy");
+        assert!(set.find_syntax_by_extension("rs").is_some(), "built-in grammars stay");
+
+        let text = "x needs \"y\"\n";
+        let mut parser = ParseState::new(toy);
+        let ops = parser.parse_line(text, &set).unwrap();
+        let mut stack = ScopeStack::new();
+        let mut names = Vec::new();
+        let mut cursor = 0;
+        for (index, op) in ops {
+            if index > cursor {
+                names.push((text[cursor..index].to_string(), stack.to_string()));
+            }
+            stack.apply(&op).unwrap();
+            cursor = index;
+        }
+        assert!(names.iter().any(|(t, s)| t == "needs" && s.contains("keyword.other.toy")), "{names:?}");
+        assert!(names.iter().any(|(t, s)| t.contains('y') && s.contains("string.quoted.toy")), "{names:?}");
+
+        let (defaults, none) = load_syntax_set(None);
+        assert!(none.is_empty());
+        assert!(defaults.find_syntax_by_extension("toy").is_none());
     }
 
     fn highlight_names<'a>(language: &str, text: &'a str) -> Vec<(&'a str, &'static str)> {
