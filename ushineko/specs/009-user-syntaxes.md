@@ -5,7 +5,7 @@
 > Fork patch (ushineko/herdr-app), like specs 001–008. Asked for by herdr-mods spec
 > 046 (Blood highlighting in its viewer).
 
-## Status: INCOMPLETE
+## Status: COMPLETE
 
 ## Context
 
@@ -30,10 +30,18 @@ languages the editor colours.
 
 ## Acceptance criteria
 
-- [ ] AC1 A herdr-shell test: a grammar folder with one small sublime-syntax and one
+- [x] AC1 A herdr-shell test: a grammar folder with one small sublime-syntax and one
   broken file gives a set where the good one is found by extension and highlights a
   keyword, and the broken one is skipped.
-- [ ] AC2 `cargo test` (herdr-shell, herdr-app) passes on linux-desktop and
-  mac-laptop; CI builds linux, macOS and Windows.
-- [ ] AC3 Real window (herdr-mods spec 046): `syntaxes()` lists the user grammar and
-  a `.blood` file is coloured in the viewer.
+- [x] AC2 `cargo test` (herdr-shell, herdr-app) passes on linux-desktop and
+  mac-laptop; CI builds linux, macOS and Windows. (linux-desktop: all pass, notices
+  included. mac-laptop: all but `a_readonly_script_editor_remains_selectable`, a
+  clipboard test that fails there without this change too. `ushineko-builds` run
+  53055437303 built all three; the `ci` run failed only as it did before this change:
+  cargo-deny advisories in p521, serde_json and zbus, and the kitchen-sink TypeScript
+  coverage guard.)
+- [x] AC3 Real window (herdr-mods spec 046): `syntaxes()` lists the user grammar and
+  a `.blood` file is coloured in the viewer. (Sandbox on linux-desktop, a367ab9: the
+  viewer picks `blood` only when `syntaxes()` claims the extension, and the file was
+  coloured by the Blood grammar: `needs` as a keyword, which Rust's grammar doesn't
+  colour.)
