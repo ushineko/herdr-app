@@ -2,7 +2,7 @@ Herdr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: 409fb1039a52180aa64f22f8d3ed66aa8cff441efaf0f470002f1806d9fef4e6 Cargo.lock
+Input-SHA256: 62138b4b4ba982546aa8fa310df9f0b8e2a63e63e7ad4ec26c45ea9a27996abf Cargo.lock
 Input-SHA256: 335a511a7487c53ab03a571a77f8c4f48c5ee594135ed9f8a19a1956626c9219 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
@@ -11,7 +11,7 @@ Input-SHA256: 30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad a
 Input-SHA256: e5e56b793839774266243b8dd89c618f2962f098a2076757a5f2839c27eaaabd assets/fonts/OFL.txt
 Input-SHA256: 9ccb6b1a96db08162bbeea238747fcf1e6d08537260f92529ae2eebe74d0f1b3 crates/ghostty-sys/Cargo.toml
 Input-SHA256: fbc6bf4ca768aadc8a6fed045721777034e8d4e2679af7cac7facac54dbce432 crates/ghostty-sys/build.rs
-Input-SHA256: bf4459da803344bfefa26ce32b2c7e9cb26f909ab6a4f7b22fe0e7a7f909ceba crates/herdr-shell/Cargo.toml
+Input-SHA256: 6e8699c1ba2c26e14862932ef4ec0145c4ac47ac91998c310b679cceb8c8bd27 crates/herdr-shell/Cargo.toml
 Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 crates/herdr-shell/LICENSE-APACHE
 Input-SHA256: cd6a0e1b53913eb4f2559b79aae3b7877b41e9c559c56a0231501cbd0fe2ad3a crates/herdr-shell/rquickjs-compat/Cargo.toml
 Input-SHA256: add9d7531d1b21646317a8958e38fc727506fa39d24bdecb44154d943c82753a defaults/icons/LICENSE-LobeHub.txt
@@ -2751,7 +2751,7 @@ Apache License 2.0 (Apache-2.0)
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.20
+  herdr-app 0.1.20-ushineko.3
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2957,7 +2957,7 @@ Apache License 2.0 (Apache-2.0)
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.20
+  herdr-app 0.1.20-ushineko.3
   codespan-reporting 0.13.1 — https://github.com/brendanzab/codespan
   crypto-primes 0.7.2 — https://github.com/entropyxyz/crypto-primes
   self_cell 1.3.0 — https://github.com/Voultapher/self_cell
@@ -7531,6 +7531,7 @@ Apache License 2.0 (Apache-2.0)
   web-sys 0.3.107 — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys
   wit-bindgen 0.57.1 — https://github.com/bytecodealliance/wit-bindgen
   xml5ever 0.18.1 — https://github.com/servo/html5ever
+  yaml-rust 0.4.5 — https://github.com/chyh1990/yaml-rust
   zed-font-kit 0.14.1-zed — https://github.com/servo/font-kit
 
                               Apache License
@@ -7953,6 +7954,7 @@ Apache License 2.0 (Apache-2.0)
   bit-vec 0.8.0 — https://github.com/contain-rs/bit-vec
   bit-vec 0.9.1 — https://github.com/contain-rs/bit-vec
   downcast-rs 1.2.1 — https://github.com/marcianx/downcast-rs
+  linked-hash-map 0.5.6 — https://github.com/contain-rs/linked-hash-map
   minimal-lexical 0.2.1 — https://github.com/Alexhuszagh/minimal-lexical
   presser 0.3.1 — https://github.com/EmbarkStudios/presser
   qoi 0.4.1 — https://github.com/aldanor/qoi-rust
@@ -11986,12 +11988,12 @@ limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
+  herdr-app 0.1.20-ushineko.3
+  herdr-app 0.1.20-ushineko.3
+  herdr-app 0.1.20-ushineko.3
+  herdr-app 0.1.20-ushineko.3
+  herdr-app 0.1.20-ushineko.3
+  herdr-app 0.1.20-ushineko.3
   gpui-pre 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-apple 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-linux 0.3.14 — https://github.com/zed-industries/zed
@@ -12239,9 +12241,9 @@ Apache License
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  herdr-app 0.1.20
-  herdr-app 0.1.20
-  herdr-app 0.1.20
+  herdr-app 0.1.20-ushineko.3
+  herdr-app 0.1.20-ushineko.3
+  herdr-app 0.1.20-ushineko.3
   herdr-shell 0.7.1
   gpui-base 0.11.0 — https://github.com/longbridge/gpui-kit
 
