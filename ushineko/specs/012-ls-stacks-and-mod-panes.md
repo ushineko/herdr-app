@@ -19,8 +19,9 @@ shown }`, `name`), but a client outside the window (herdr-mods' web host, which 
 - R1 Each terminal in a tab's `terminals` also has `pane_name` (the pane's title: a
   nested tab's caption, or null) and `stack` (`{ id, index, shown }` as `panes()` has
   it, or null outside a stack). Its other fields are unchanged.
-- R2 Each tab has `mods`: its mod panes, in tree order, each `{ pane, mod, pane_name,
-  stack }`.
+- R2 Each tab has `mods`: its mod panes, in tree order, each `{ pane, mod, props,
+  pane_name, stack }` (`props`: what the pane was opened with, such as a viewer's file,
+  so a client can open the same).
 - R3 Nothing else in `ls` changes (clients that read today's fields keep working).
 
 ## Acceptance criteria

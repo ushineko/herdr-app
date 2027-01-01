@@ -5246,8 +5246,8 @@ impl AppWindow {
                                 t["pane_name"] = json!(n.title);
                                 t["stack"] = stack(&n.id);
                                 terms.push(t);
-                            } else if let Some(Content::Mod { name, .. }) = n.content() {
-                                mods.push(json!({ "pane": n.id, "mod": name, "pane_name": n.title, "stack": stack(&n.id) }));
+                            } else if let Some(Content::Mod { name, props }) = n.content() {
+                                mods.push(json!({ "pane": n.id, "mod": name, "props": props, "pane_name": n.title, "stack": stack(&n.id) }));
                             }
                         }
                         json!({ "id": c.id, "name": Model::tab_name(p, c), "active": Some(&c.id) == active.as_ref(), "settled": c.settled.is_some(), "terminals": terms, "mods": mods })
