@@ -5201,7 +5201,8 @@ impl AppWindow {
     }
 
     /// Spaces, their tabs and terminals, for `herdr-app ls`. Sub-agents are listed
-    /// under the terminal that started them.
+    /// under the terminal that started them. Each pane carries its nested-tab stack
+    /// and name, and a tab lists its mod panes too (ushineko spec 012).
     fn world(&self) -> Value {
         let m = &self.model;
         let children = |addr: &str| -> Vec<String> {
@@ -5232,8 +5233,24 @@ impl AppWindow {
                     .tabs
                     .iter()
                     .map(|c| {
-                        let terms: Vec<Value> = c.root.terminals().iter().filter_map(|n| Some(terminal(&n.id, n.terminal()?))).collect();
-                        json!({ "id": c.id, "name": Model::tab_name(p, c), "active": Some(&c.id) == active.as_ref(), "settled": c.settled.is_some(), "terminals": terms })
+                        // ushineko spec 012: each pane's nested-tab stack and name, and the
+                        // tab's mod panes, so a client can draw the tab as this window does.
+                        let stack = |id: &str| {
+                            c.root.stack_info(id).map(|(id, index, shown)| json!({ "id": id, "index": index, "shown": shown })).unwrap_or(Value::Null)
+                        };
+                        let mut terms: Vec<Value> = Vec::new();
+                        let mut mods: Vec<Value> = Vec::new();
+                        for n in c.root.panes() {
+                            if let Some(addr) = n.terminal() {
+                                let mut t = terminal(&n.id, addr);
+                                t["pane_name"] = json!(n.title);
+                                t["stack"] = stack(&n.id);
+                                terms.push(t);
+                            } else if let Some(Content::Mod { name, .. }) = n.content() {
+                                mods.push(json!({ "pane": n.id, "mod": name, "pane_name": n.title, "stack": stack(&n.id) }));
+                            }
+                        }
+                        json!({ "id": c.id, "name": Model::tab_name(p, c), "active": Some(&c.id) == active.as_ref(), "settled": c.settled.is_some(), "terminals": terms, "mods": mods })
                     })
                     .collect();
                 json!({ "id": p.id, "name": m.space_name(p, &home()), "folder": p.folder, "machine": p.machine, "active": m.active.as_deref() == Some(&p.id), "tabs": tabs })
