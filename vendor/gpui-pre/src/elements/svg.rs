@@ -342,10 +342,21 @@ pub enum Easing {
     /// A constant rate.
     #[default]
     Linear,
+    /// ushineko (fork spec 011): holds the start for the first half of each pass,
+    /// then the end; a transformation stepped throughout presents only when it
+    /// jumps (`TimedTransformation::next_change_after`), as a caret's blink.
+    Step,
     /// Starts slowly and accelerates.
     Quadratic,
     /// Starts and ends slowly, and speeds up in the middle.
     EaseInOut,
+    // HERDR: cubic easing curves for mod SVG animations.
+    /// Starts slowly and accelerates cubically.
+    EaseInCubic,
+    /// Starts quickly and decelerates cubically.
+    EaseOutCubic,
+    /// Starts and ends slowly, with a cubic curve on each half.
+    EaseInOutCubic,
     /// Starts quickly and decelerates to a stop.
     EaseOutQuint,
     /// Two quick beats, a strong one then a weaker one, followed by a rest.
@@ -358,8 +369,15 @@ impl Easing {
     fn apply(self, delta: f32) -> f32 {
         match self {
             Easing::Linear => linear(delta),
+            Easing::Step => {
+                if delta < 0.5 { 0.0 } else { 1.0 }
+            }
             Easing::Quadratic => quadratic(delta),
             Easing::EaseInOut => ease_in_out(delta),
+            Easing::EaseInCubic => delta.powi(3),
+            Easing::EaseOutCubic => 1.0 - (1.0 - delta).powi(3),
+            Easing::EaseInOutCubic if delta < 0.5 => 4.0 * delta.powi(3),
+            Easing::EaseInOutCubic => 1.0 - (-2.0 * delta + 2.0).powi(3) / 2.0,
             Easing::EaseOutQuint => ease_out_quint()(delta),
             Easing::Heartbeat => heartbeat(delta),
         }
@@ -382,6 +400,11 @@ pub struct TimedTransformation {
     alpha_easing: Easing,
     alternate: bool,
     min_frame_interval: Option<Duration>,
+    /// ushineko (fork spec 011): where its passes start on the animation clock;
+    /// before that it holds `from`.
+    origin: Duration,
+    /// ushineko (fork spec 011): when it stops, holding `from` from then on.
+    until: Option<Duration>,
 }
 
 impl TimedTransformation {
@@ -398,6 +421,8 @@ impl TimedTransformation {
             alpha_easing: Easing::Linear,
             alternate: false,
             min_frame_interval: None,
+            origin: Duration::ZERO,
+            until: None,
         }
     }
 
@@ -409,7 +434,54 @@ impl TimedTransformation {
             .to(from.with_rotation(radians(from.rotate.0 + TAU)))
     }
 
-    fn is_animated(&self) -> bool {
+    /// ushineko (fork spec 011): start the passes at `origin` on the animation
+    /// clock (`Window::animation_clock_at`); until then it holds `from`.
+    pub fn starting_at(mut self, origin: Duration) -> Self {
+        self.origin = origin;
+        self
+    }
+
+    /// ushineko (fork spec 011): stop at `until` on the animation clock, holding
+    /// `from` from then on, so the window needs no more presents for it.
+    pub fn settling_at(mut self, until: Duration) -> Self {
+        self.until = Some(until);
+        self
+    }
+
+    /// ushineko (fork spec 011): every value steps ([`Easing::Step`]): it needs a
+    /// present when it jumps, not every frame.
+    pub(crate) fn is_stepped(&self) -> bool {
+        self.is_animated()
+            && [self.scale_easing, self.translation_easing, self.rotation_easing, self.alpha_easing]
+                .iter()
+                .all(|easing| *easing == Easing::Step)
+    }
+
+    /// ushineko (fork spec 011): for a stepped transformation, when it next jumps
+    /// after `elapsed` on the animation clock (its settling counts); `None` when it
+    /// won't again, or isn't stepped.
+    pub(crate) fn next_change_after(&self, elapsed: Duration) -> Option<Duration> {
+        if !self.is_stepped() || self.until.is_some_and(|until| elapsed >= until) {
+            return None;
+        }
+        // Stepped passes jump at each half (alternate: each quarter).
+        let step = if self.alternate { self.period / 4 } else { self.period / 2 };
+        if step.is_zero() {
+            return None;
+        }
+        let next = if elapsed < self.origin {
+            self.origin + step
+        } else {
+            let steps = ((elapsed - self.origin).as_nanos() / step.as_nanos()) as u32 + 1;
+            self.origin + step * steps
+        };
+        Some(match self.until {
+            Some(until) if next >= until => until,
+            _ => next,
+        })
+    }
+
+    pub(crate) fn is_animated(&self) -> bool {
         !self.period.is_zero() && self.from != self.to
     }
 
@@ -482,9 +554,11 @@ impl TimedTransformation {
     /// The transformation `elapsed` time after the animation clock started.
     pub(crate) fn at(&self, elapsed: Duration) -> Transformation {
         let period_nanos = self.period.as_nanos();
-        if period_nanos == 0 {
+        // ushineko (fork spec 011): before its start and once settled, it holds `from`.
+        if period_nanos == 0 || elapsed < self.origin || self.until.is_some_and(|until| elapsed >= until) {
             return self.from;
         }
+        let elapsed = elapsed - self.origin;
         let mut delta = Duration::from_nanos((elapsed.as_nanos() % period_nanos) as u64)
             .as_secs_f32()
             / self.period.as_secs_f32();

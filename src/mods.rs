@@ -334,6 +334,20 @@ pub fn clone_mod(name: &str, to: &str) -> std::io::Result<()> {
     clone_mod_at(&mods_dir(), name, to)
 }
 
+pub fn rewrite_mod(text: &str, from: &str, to: &str, assets: &str) -> String {
+    let mut text = text.replace(&format!("mods/{from}/"), &format!("mods/{assets}/"))
+        .replace(&format!("\"mods/{from}\""), &format!("\"mods/{assets}\""))
+        .replace(&format!("'mods/{from}'"), &format!("'mods/{assets}'"));
+    for key in ["mod", "\"mod\"", "'mod'"] {
+        for space in ["", " "] {
+            for quote in ["\"", "'"] {
+                text = text.replace(&format!("{key}:{space}{quote}{from}{quote}"), &format!("{key}:{space}{quote}{to}{quote}"));
+            }
+        }
+    }
+    text
+}
+
 fn clone_mod_at(mods: &Path, name: &str, to: &str) -> std::io::Result<()> {
     if !valid_name(name) || !valid_name(to) {
         return Err(std::io::Error::other("names use letters, digits, - or _"));
@@ -355,17 +369,7 @@ fn clone_mod_at(mods: &Path, name: &str, to: &str) -> std::io::Result<()> {
                 let bytes = std::fs::read(entry.path())?;
                 std::fs::copy(entry.path(), &dest)?;
                 if let Ok(text) = std::str::from_utf8(&bytes) {
-                    let mut text = text.replace(&format!("mods/{from}/"), &format!("mods/{to}/"))
-                        .replace(&format!("\"mods/{from}\""), &format!("\"mods/{to}\""))
-                        .replace(&format!("'mods/{from}'"), &format!("'mods/{to}'"));
-                    for key in ["mod", "\"mod\"", "'mod'"] {
-                        for space in ["", " "] {
-                            for quote in ["\"", "'"] {
-                                text = text.replace(&format!("{key}:{space}{quote}{from}{quote}"), &format!("{key}:{space}{quote}{to}{quote}"));
-                            }
-                        }
-                    }
-                    std::fs::write(dest, text)?;
+                    std::fs::write(dest, rewrite_mod(text, from, to, to))?;
                 }
             }
         }
@@ -545,6 +549,7 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
 
 /// What mods ask of the window.
 pub enum Request {
+    FromProject { owner: String, request: Box<Request> },
     Run { name: String, args: Value },
     OpenOverlay { id: String, spec: Value },
     CloseOverlay { id: String },
@@ -552,7 +557,14 @@ pub enum Request {
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
     SetBadge(Option<String>),
+    /// A native notification a mod posts (alert.rs); the same tag replaces it.
+    SystemNotify(gpui::SystemNotification),
+    /// Takes down the notification with this system tag (alert.rs).
+    WithdrawSystemNotification(String),
+    /// Every copy re-renders.
     Refresh,
+    /// Copies whose reads changed re-render (`snapshot_changed`).
+    Changed,
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
@@ -595,12 +607,17 @@ pub fn shared(key: &str) -> Option<Value> {
     with_shared(|s| s.values.get(key).cloned())
 }
 
-/// Sets a value every mod can read (persisted in shared.json); mods re-render.
+/// Sets a value every mod can read (persisted in shared.json); the copies that read it re-render.
 pub fn set_shared(key: String, value: Value) {
+    let read_key = shared_key(&key);
     if with_shared(|s| s.set(key, value)) {
-        bump("shared");
-        request(Request::Refresh);
+        bump_revision(&read_key);
+        request(Request::Changed);
     }
+}
+
+fn shared_key(key: &str) -> String {
+    format!("shared\u{0}{key}")
 }
 
 fn with_shared<R>(f: impl FnOnce(&mut SharedStore) -> R) -> R {
@@ -703,7 +720,7 @@ pub fn request(r: Request) {
 }
 
 /// Where a waiting `nextChange()` gets the keys that moved.
-type ChangeSender = async_channel::Sender<Vec<&'static str>>;
+type ChangeSender = async_channel::Sender<Vec<String>>;
 /// A waiting `nextChange()`: its copy, the keys it waits on (all: None), its sender.
 type ChangeWaiter = (u64, Option<Vec<String>>, ChangeSender);
 
@@ -720,7 +737,8 @@ thread_local! {
     /// not act on the person's keys).
     static SHOWN_COPIES: RefCell<std::collections::HashSet<u64>> = RefCell::new(std::collections::HashSet::new());
     static LIVE_READS: RefCell<HashMap<u64, Weak<RefCell<LiveReads>>>> = RefCell::new(HashMap::new());
-    static REVISIONS: RefCell<HashMap<&'static str, u64>> = RefCell::new(HashMap::new());
+    /// How often each thing mods read has changed: a snapshot key, `shared\0<key>`.
+    static REVISIONS: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
     /// Pending `nextChange()` calls: (copy, sender of the keys that moved).
     static CHANGE_WAITERS: RefCell<Vec<ChangeWaiter>> = const { RefCell::new(Vec::new()) };
     /// The core the window talks to, for `readTerminal()`; replaced on reconnect.
@@ -767,21 +785,32 @@ fn publish(key: &'static str, set: impl FnOnce(&mut Snapshot) -> (Value, Value))
 fn publish_changed(key: &'static str, set: impl FnOnce(&mut Snapshot) -> bool) -> bool {
     let changed = SNAPSHOT.with(|s| set(&mut s.borrow_mut()));
     if changed {
-        bump(key);
+        bump_revision(key);
     }
     changed
 }
 
-/// A snapshot key changed: its readers re-render, and `nextChange()` calls that
-/// wait on it resolve.
-fn bump(key: &'static str) {
-    REVISIONS.with_borrow_mut(|r| *r.entry(key).or_default() += 1);
+/// Something mods read changed: the copies that read it redraw.
+fn bump_revision(key: &str) {
+    REVISIONS.with_borrow_mut(|r| match r.get_mut(key) {
+        Some(n) => *n += 1,
+        None => {
+            r.insert(key.to_owned(), 1);
+        }
+    });
+    // ushineko (spec 005 R2): `nextChange()` calls waiting on it resolve.
     wake_changes();
+}
+
+/// ushineko (spec 005 R2): the name `nextChange()` reports for a revision key. A
+/// `setShared` key (`shared\0<key>`, upstream's per-key redraw) reports as `"shared"`.
+fn change_name(key: &str) -> &str {
+    if key.starts_with("shared\u{0}") { "shared" } else { key }
 }
 
 /// The keys `copy` has read whose revision moved since its last `nextChange()`
 /// (or its first read), among `only` when given; they count as seen from now on.
-fn take_changes(copy: u64, only: Option<&[String]>) -> Vec<&'static str> {
+fn take_changes(copy: u64, only: Option<&[String]>) -> Vec<String> {
     LIVE_READS.with_borrow(|copies| {
         copies.get(&copy).and_then(Weak::upgrade).map(|reads| {
             REVISIONS.with_borrow(|r| reads.borrow_mut().take_waited(r, only))
@@ -799,7 +828,7 @@ fn wake_changes() {
     if waiters.is_empty() {
         return;
     }
-    let mut keys: HashMap<(u64, Option<Vec<String>>), Vec<&'static str>> = HashMap::new();
+    let mut keys: HashMap<(u64, Option<Vec<String>>), Vec<String>> = HashMap::new();
     let mut waiting = Vec::new();
     for (copy, only, tx) in waiters {
         let moved = keys.entry((copy, only.clone())).or_insert_with(|| take_changes(copy, only.as_deref()));
@@ -999,7 +1028,7 @@ fn has_terminal_view(address: &str, cx: &App) -> bool {
 
 /// `nextChange()` for `copy`: the keys that moved at once, else a channel that
 /// gets them when one does.
-fn next_change(copy: u64, only: Option<Vec<String>>) -> Result<Vec<&'static str>, async_channel::Receiver<Vec<&'static str>>> {
+fn next_change(copy: u64, only: Option<Vec<String>>) -> Result<Vec<String>, async_channel::Receiver<Vec<String>>> {
     let moved = take_changes(copy, only.as_deref());
     if !moved.is_empty() {
         return Ok(moved);
@@ -1041,7 +1070,9 @@ pub fn publish_agents(v: Value) -> bool {
 /// A pane's scroll metrics moved: readers of `panes()` re-render, but under its
 /// own key, so `nextChange(["panes"])` isn't woken by every scroll.
 pub fn panes_scrolled() {
-    bump("panes.scroll");
+    // ushineko (spec 005 R2): under its own key, so `nextChange(["panes"])` isn't woken
+    // by every scroll; `panes()` readers record it too, so they still redraw.
+    bump_revision("panes.scroll");
 }
 
 pub fn track_pane_view(pane: String, view: &gpui::Entity<crate::terminal::TerminalView>) {
@@ -1061,7 +1092,7 @@ pub fn publish_program_backgrounds(backgrounds: HashMap<String, crate::vt::Rgb>)
         true
     });
     if changed {
-        bump("panes");
+        bump_revision("panes");
     }
     changed
 }
@@ -1079,7 +1110,7 @@ pub fn publish_pane_program_background(pane: &str, color: Option<crate::vt::Rgb>
         true
     });
     if changed {
-        bump("panes");
+        bump_revision("panes");
     }
     changed
 }
@@ -1141,35 +1172,45 @@ pub fn publish_focused(mut v: Value) -> bool {
     })
 }
 
-/// What a copy has read: the revision its render last saw (0), and the one its
-/// last `nextChange()` returned (`waited`).
+/// What a copy has read: the revision its render last saw (0) and, ushineko (spec 005
+/// R2), the one its last `nextChange()` returned (1).
 #[derive(Default)]
-struct LiveReads(HashMap<&'static str, u64>, HashMap<&'static str, u64>);
+struct LiveReads(HashMap<String, u64>, HashMap<String, u64>);
 
 impl LiveReads {
-    fn record(&mut self, key: &'static str, revisions: &HashMap<&'static str, u64>) {
-        let now = revisions.get(key).copied().unwrap_or(0);
-        self.0.entry(key).or_insert(now);
-        self.1.entry(key).or_insert(now);
+    fn record(&mut self, key: &str, revisions: &HashMap<String, u64>) {
+        if !self.0.contains_key(key) {
+            self.0.insert(key.to_owned(), revisions.get(key).copied().unwrap_or(0));
+        }
+        if !self.1.contains_key(key) {
+            self.1.insert(key.to_owned(), revisions.get(key).copied().unwrap_or(0));
+        }
     }
 
-    fn take_waited(&mut self, revisions: &HashMap<&'static str, u64>, only: Option<&[String]>) -> Vec<&'static str> {
+    /// ushineko (spec 005 R2): the keys read whose revision moved since the last
+    /// `nextChange()`, among `only` when given (by the names `change_name` reports).
+    fn take_waited(&mut self, revisions: &HashMap<String, u64>, only: Option<&[String]>) -> Vec<String> {
         let mut moved = Vec::new();
-        for (key, seen) in self.1.iter_mut().filter(|(k, _)| only.is_none_or(|o| o.iter().any(|x| x == *k))) {
-            let revision = revisions.get(key).copied().unwrap_or(0);
+        for (key, seen) in self.1.iter_mut() {
+            let name = change_name(key);
+            if only.is_some_and(|o| !o.iter().any(|x| x == name)) {
+                continue;
+            }
+            let revision = revisions.get(key.as_str()).copied().unwrap_or(0);
             if *seen != revision {
                 *seen = revision;
-                moved.push(*key);
+                moved.push(name.to_owned());
             }
         }
         moved.sort_unstable();
+        moved.dedup();
         moved
     }
 
-    fn changed(&mut self, revisions: &HashMap<&'static str, u64>) -> bool {
+    fn changed(&mut self, revisions: &HashMap<String, u64>) -> bool {
         let mut changed = false;
         for (key, seen) in &mut self.0 {
-            let revision = revisions.get(key).copied().unwrap_or(0);
+            let revision = revisions.get(key.as_str()).copied().unwrap_or(0);
             changed |= *seen != revision;
             *seen = revision;
         }
@@ -1177,15 +1218,16 @@ impl LiveReads {
     }
 }
 
+fn record(reads: &RefCell<LiveReads>, key: &str) {
+    REVISIONS.with_borrow(|r| reads.borrow_mut().record(key, r));
+}
+
 fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot) -> &Value) -> HostValue {
-    REVISIONS.with_borrow(|r| {
-        let mut reads = reads.borrow_mut();
-        reads.record(key, r);
-        // panes() carries scroll metrics, which move under their own key.
-        if key == "panes" {
-            reads.record("panes.scroll", r);
-        }
-    });
+    record(reads, key);
+    // ushineko (spec 005 R2): panes() carries scroll metrics, which move under their own key.
+    if key == "panes" {
+        record(reads, "panes.scroll");
+    }
     SNAPSHOT.with(|s| {
         let snapshot = s.borrow();
         if key != "panes" {
@@ -1628,7 +1670,13 @@ fn settings_frame_declarations() -> String {
     format!("{DECLARATIONS}\nexport function unavailableLayoutOptions(): unknown;")
 }
 
-fn module(inst: Instance, copy: u64) -> HostModule {
+fn module(inst: Instance, copy: u64, project: Option<String>) -> HostModule {
+    let send = move |req| match &project {
+        Some(owner) => request(Request::FromProject { owner: owner.clone(), request: Box::new(req) }),
+        None => request(req),
+    };
+    let run = send.clone();
+    let overlay = send.clone();
     let reads = Rc::new(RefCell::new(LiveReads::default()));
     LIVE_READS.with_borrow_mut(|copies| {
         copies.retain(|_, reads| reads.strong_count() > 0);
@@ -1644,6 +1692,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         commands.retain(|(_, _, tx)| !tx.is_closed());
         commands.push((copy, inst.name.clone(), cmd_tx));
     });
+    let clicks = std::cell::OnceCell::new();
+    let click_mod = inst.name.clone();
+    let (notify_as, withdraw_as) = (inst.name.clone(), inst.name.clone());
     let module = HostModule::new("herdr")
         .async_function("exec", |a| {
             let command = a.string(0)?.to_owned();
@@ -1782,7 +1833,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             crate::sound::play(a.string(0)?);
             Ok(HostValue::Null)
         })
-        .function("run", |a| {
+        .function("run", move |a| {
             let name = a.string(0)?.to_owned();
             let args = a.get(1).map(from_host).unwrap_or(Value::Null);
             if let Some(command) = crate::commands::find(&name) {
@@ -1794,7 +1845,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                     tracing::warn!("final terminal.kill: {error:#}");
                 }
             } else {
-                request(Request::Run { name, args });
+                run(Request::Run { name, args });
             }
             Ok(HostValue::Null)
         })
@@ -1822,6 +1873,20 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             request(Request::SetBadge(text));
             Ok(HostValue::Null)
         })
+        .function("systemNotify", move |a| {
+            let n = from_host(a.value(0)?);
+            let field = |k: &str| n.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+            let (tag, title) = (field("tag"), field("title"));
+            if tag.is_empty() || title.is_empty() {
+                return Err(HostError::new("systemNotify needs { tag, title }"));
+            }
+            request(Request::SystemNotify(crate::alert::notification(&notify_as, &tag, title, field("body"))));
+            Ok(HostValue::Null)
+        })
+        .function("withdrawSystemNotification", move |a| {
+            request(Request::WithdrawSystemNotification(crate::alert::system_tag(&withdraw_as, a.string(0)?)));
+            Ok(HostValue::Null)
+        })
         .function("terminals", reader(reads.clone(), "terminals", |s| &s.terminals))
         .function("terminalRows", terminal_rows)
         .function("focused", reader(reads.clone(), "focused", |s| &s.focused))
@@ -1845,7 +1910,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let list: Vec<Value> = crate::keys::listing().into_iter().map(|(s, k, a)| json!({ "section": s, "keys": k, "action": a })).collect();
             Ok(to_host(&Value::Array(list)))
         })
-        .function("openOverlay", |a| {
+        .function("openOverlay", move |a| {
             let mut spec = from_host(a.value(0)?);
             if spec.get("mod").is_none()
                 && let Some(old) = spec.get("piece").cloned()
@@ -1856,17 +1921,17 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 return Err(HostError::new("openOverlay needs { mod: \"<folder>\" } or { layout: {...} }"));
             }
             let id = new_overlay_id();
-            request(Request::OpenOverlay { id: id.clone(), spec });
+            overlay(Request::OpenOverlay { id: id.clone(), spec });
             Ok(id.into())
         })
         .function("closeOverlay", |a| {
             request(Request::CloseOverlay { id: a.string(0)?.to_owned() });
             Ok(HostValue::Null)
         })
-        .function("notify", |a| {
+        .function("notify", move |a| {
             let id = new_overlay_id();
             let n = from_host(a.value(0)?);
-            request(Request::OpenOverlay { id: id.clone(), spec: json!({ "kind": "toast", "notification": n }) });
+            send(Request::OpenOverlay { id: id.clone(), spec: json!({ "kind": "toast", "notification": n }) });
             Ok(id.into())
         })
         .function("placement", {
@@ -1878,8 +1943,11 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("shared", {
             let reads = reads.clone();
             move |a| {
-                REVISIONS.with_borrow(|r| reads.borrow_mut().record("shared", r));
                 let k = a.string(0)?;
+                if k == "herd.enabled" {
+                    return Ok(HostValue::Bool(std::env::var_os("HERDR_HERD").is_some_and(|v| v == "1")));
+                }
+                record(&reads, &shared_key(k));
                 Ok(with_shared(|s| s.values.get(k).map(to_host).unwrap_or(HostValue::Null)))
             }
         })
@@ -1944,12 +2012,19 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                     Ok(moved) => moved,
                     Err(rx) => rx.recv().await.map_err(|_| HostError::new("herdr-app is shutting down"))?,
                 };
-                Ok(HostValue::Array(moved.into_iter().map(|k| HostValue::Str(k.to_owned())).collect()))
+                Ok(HostValue::Array(moved.into_iter().map(HostValue::Str).collect()))
             })
         })
         .async_function("nextCommand", move |_| {
             let rx = commands.clone();
             Ok(async move { rx.recv().await.map(HostValue::Str).map_err(|_| HostError::new("herdr-app is shutting down")) })
+        })
+        .async_function("nextSystemNotificationClick", move |_| {
+            let rx = clicks.get_or_init(|| crate::alert::listen(&click_mod)).clone();
+            Ok(async move {
+                let tag = rx.recv().await.map_err(|_| HostError::new("herdr-app is shutting down"))?;
+                Ok(HostObject::new().field("tag", tag).into())
+            })
         });
     if settings_frame {
         module
@@ -2028,7 +2103,7 @@ pub fn install_check_policy() {
 pub fn install_policy() -> async_channel::Receiver<Request> {
     herdr_shell::policy::update_default(|p| {
         p.with_capabilities(capabilities())
-            .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
+            .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0, None))
             .expect("herdr module is valid")
     });
     let (tx, rx) = async_channel::unbounded();
@@ -2041,13 +2116,13 @@ pub fn install_policy() -> async_channel::Receiver<Request> {
 /// view a copy of the default, so each copy needs a fresh policy for its host
 /// module. Persistent storage is shared by path.
 /// Readies the next load of `inst`; returns the copy's number (for commands).
-pub fn prepare_load(inst: &Instance) -> u64 {
-    let (copy, policy) = mod_policy(inst);
+pub fn prepare_load(inst: &Instance, project: Option<String>) -> u64 {
+    let (copy, policy) = mod_policy(inst, project);
     herdr_shell::policy::set_default(policy);
     copy
 }
 
-fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
+fn mod_policy(inst: &Instance, project: Option<String>) -> (u64, herdr_shell::policy::Policy) {
     let copy = COPY_SEQ.with(|s| {
         s.set(s.get() + 1);
         s.get()
@@ -2059,7 +2134,7 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
         // The shipped palette reads manifests even when the app home is outside the login home.
         .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
         .with_shared_storage_path(path)
-        .with_host_module(module(inst.clone(), copy))
+        .with_host_module(module(inst.clone(), copy, project))
         .expect("herdr module is valid");
     (copy, policy)
 }
@@ -2084,7 +2159,7 @@ pub fn handle_link(
     cx: &mut App,
 ) -> impl std::future::Future<Output = anyhow::Result<String>> + use<> {
     use std::{future::{Future, poll_fn}, pin::pin, task::Poll};
-    let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null });
+    let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null }, None);
     let call = herdr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
     async move {
@@ -2464,10 +2539,10 @@ mod tests {
         let mut chrome = LiveReads::default();
         list.record("agents", &revisions);
         chrome.record("layout", &revisions);
-        revisions.insert("terminals", 1);
+        revisions.insert("terminals".into(), 1);
         assert!(!list.changed(&revisions));
         assert!(!chrome.changed(&revisions));
-        revisions.insert("agents", 1);
+        revisions.insert("agents".into(), 1);
         // A callback reading the new snapshot must not swallow a pending redraw.
         list.record("agents", &revisions);
         assert!(list.changed(&revisions));
@@ -2475,8 +2550,40 @@ mod tests {
         assert!(!list.changed(&revisions));
         // Dependencies first read by a child or a callback remain subscribed.
         list.record("focused", &revisions);
-        revisions.insert("focused", 1);
+        revisions.insert("focused".into(), 1);
         assert!(list.changed(&revisions));
+    }
+
+    #[test]
+    fn a_shared_value_redraws_only_the_copies_that_read_it() {
+        let root = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
+        let dir = root.join(format!("herdr-shared-reads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join("shared.json"));
+        let shared_path = dir.join("shared.json");
+        std::thread::spawn(move || {
+            SHARED.with_borrow_mut(|s| *s = Some(SharedStore::load(shared_path)));
+            let (theme, list) = (Rc::new(RefCell::new(LiveReads::default())), Rc::new(RefCell::new(LiveReads::default())));
+            LIVE_READS.with_borrow_mut(|copies| {
+                copies.insert(1, Rc::downgrade(&theme));
+                copies.insert(2, Rc::downgrade(&list));
+            });
+            record(&theme, &shared_key("test.theme"));
+            record(&list, &shared_key("test.sort"));
+            set_shared("test.theme".into(), json!("light"));
+            set_shared("test.sort".into(), json!("size"));
+            assert!(snapshot_changed(1) && snapshot_changed(2));
+            set_shared("test.sort".into(), json!("name"));
+            assert!(!snapshot_changed(1), "a key it never read");
+            assert!(snapshot_changed(2));
+            set_shared("test.sort".into(), json!("name"));
+            assert!(!snapshot_changed(2), "the same value is no change");
+            set_shared("test.theme".into(), json!("dark"));
+            assert!(snapshot_changed(1));
+            assert!(!snapshot_changed(2));
+            finish_shared();
+        }).join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2704,9 +2811,12 @@ mod tests {
         std::thread::spawn(|| {
             let reads = Rc::new(RefCell::new(LiveReads::default()));
             LIVE_READS.with_borrow_mut(|copies| { copies.insert(9, Rc::downgrade(&reads)); });
-            REVISIONS.with_borrow(|r| reads.borrow_mut().record("shared", r));
+            // A setShared key is its own revision (upstream), reported as "shared".
+            record(&reads, &shared_key("k"));
             let rx = next_change(9, None).unwrap_err();
-            bump("shared");
+            bump_revision(&shared_key("other"));
+            assert!(rx.try_recv().is_err(), "a key it never read");
+            bump_revision(&shared_key("k"));
             assert_eq!(rx.try_recv().unwrap(), vec!["shared"]);
             CHANGE_WAITERS.with_borrow_mut(Vec::clear);
         }).join().unwrap();
@@ -2716,13 +2826,13 @@ mod tests {
     fn loading_copies_reclaims_closed_command_channels_without_dispatch() {
         std::thread::spawn(|| {
             let inst = Instance { name: "test".into(), props: Value::Null };
-            let live = module(inst.clone(), 1);
+            let live = module(inst.clone(), 1, None);
             for copy in 2..102 {
-                drop(module(inst.clone(), copy));
+                drop(module(inst.clone(), copy, None));
                 COMMANDS.with_borrow(|commands| assert!(commands.len() <= 2));
             }
             drop(live);
-            let last = module(inst, 102);
+            let last = module(inst, 102, None);
             COMMANDS.with_borrow(|commands| assert_eq!(commands.len(), 1));
             drop(last);
         }).join().unwrap();

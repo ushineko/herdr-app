@@ -8,7 +8,7 @@ use crate::subscription::SingleSubscriberSet;
 use crate::taffy::TaffyLayoutEngine;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
-    AsyncWindowContext, AtlasTile, AvailableSpace, Background, Blink, BorderStyle, Bounds, BoxShadow,
+    AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
     Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
     EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
@@ -1312,9 +1312,10 @@ pub struct Window {
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
-    /// HERDR (fork spec 006): the one-shot timer for the rendered scene's next
-    /// blink change, and when it is due.
-    blink_present: Option<(scheduler::Instant, Task<()>)>,
+    /// ushineko (fork spec 011, from spec 006): the one-shot timer for the rendered
+    /// scene's next stepped animation change (a caret's blink), and when it is due
+    /// on the animation clock.
+    animation_present: Option<(Duration, Task<()>)>,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     pub(crate) input_rate_tracker: Rc<RefCell<InputRateTracker>>,
@@ -2510,7 +2511,7 @@ impl Window {
             hovered,
             needs_present,
             scene_animation_interval,
-            blink_present: None,
+            animation_present: None,
             input_rate_tracker,
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
@@ -3151,32 +3152,29 @@ impl Window {
     }
 
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
-        let now = cx.background_executor().now();
-        let elapsed = now - cx.synced_animation_epoch;
+        let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
         self.rendered_frame.scene.advance_animations(elapsed);
-        // HERDR (fork spec 006)
-        self.rendered_frame.scene.advance_blinks(now);
-        self.schedule_blink_present(now, cx);
+        // ushineko (fork spec 011)
+        self.schedule_animation_present(elapsed, cx);
     }
 
-    /// HERDR (fork spec 006): asks for a present, not a redraw, when the
-    /// rendered scene's next blinking quad changes. One timer at a time; none
-    /// while nothing blinks.
-    fn schedule_blink_present(&mut self, now: scheduler::Instant, cx: &App) {
-        let next = self.rendered_frame.scene.next_blink_change(now);
-        if self.blink_present.as_ref().map(|(at, _)| *at) == next {
+    /// ushineko (fork spec 011, from spec 006): asks for a present, not a redraw,
+    /// when the rendered scene's next stepped animation changes (continuous ones are
+    /// paced by `animation_frame_interval`). One timer at a time; none while nothing
+    /// steps.
+    fn schedule_animation_present(&mut self, elapsed: Duration, cx: &App) {
+        let next = self.rendered_frame.scene.next_animation_change(elapsed);
+        if self.animation_present.as_ref().map(|(at, _)| *at) == next {
             return;
         }
-        self.blink_present = next.map(|at| {
+        self.animation_present = next.map(|at| {
             let handle = self.handle;
-            let timer = cx
-                .background_executor()
-                .timer(at.saturating_duration_since(now));
+            let timer = cx.background_executor().timer(at.saturating_sub(elapsed));
             let task = cx.spawn(async move |cx| {
                 timer.await;
                 handle
                     .update(cx, |_, window, _| {
-                        window.blink_present = None;
+                        window.animation_present = None;
                         window.needs_present.set(true);
                         window.platform_window.schedule_frame();
                         window.invalidator.wake_platform();
@@ -3187,17 +3185,18 @@ impl Window {
         });
     }
 
-    /// HERDR (fork spec 006): when a present is due for a blink, if one is.
+    /// ushineko (fork spec 011): whether each animated fill in the presented frame
+    /// shows (a caret mid-blink), in paint order.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn blink_present_due(&self) -> Option<scheduler::Instant> {
-        self.blink_present.as_ref().map(|(at, _)| *at)
+    pub fn animated_fills_shown(&self) -> Vec<bool> {
+        self.rendered_frame.scene.animated_fills_shown()
     }
 
-    /// HERDR (fork spec 006): whether each blinking quad in the presented
-    /// frame is shown, in paint order.
+    /// ushineko (fork spec 011): when a present is due for a stepped animation, on
+    /// the animation clock, if one is.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn blinking_quads_shown(&self) -> Vec<bool> {
-        self.rendered_frame.scene.blinking_quads_shown()
+    pub fn animation_present_due(&self) -> Option<Duration> {
+        self.animation_present.as_ref().map(|(at, _)| *at)
     }
 
     /// Runs all callbacks scheduled via [`Self::on_next_frame`], returning how many ran.
@@ -3206,6 +3205,8 @@ impl Window {
     /// next frame.
     #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_next_frame(&mut self, cx: &mut App) -> usize {
+        // HERDR: include the present-only step in headless frames.
+        self.advance_scene_animations(cx);
         let callbacks = self.next_frame_callbacks.take();
         let count = callbacks.len();
         for callback in callbacks {
@@ -3373,6 +3374,12 @@ impl Window {
     #[cfg(feature = "bench-support")]
     pub fn rendered_scene(&self) -> &Scene {
         &self.rendered_frame.scene
+    }
+
+    /// Returns the presentation interval requested by the rendered scene's animations.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn scene_animation_interval(&self) -> Option<Duration> {
+        self.scene_animation_interval.get()
     }
 
     /// Returns the quads in the most recently rendered frame's scene, so tests can assert on
@@ -4159,10 +4166,10 @@ impl Window {
             self.refresh();
         }
         self.needs_present.set(true);
-        // HERDR (fork spec 006): the new frame's blinks replace the old ones'
-        // timer, even if the window draws without presenting for a while.
-        let now = cx.background_executor().now();
-        self.schedule_blink_present(now, cx);
+        // ushineko (fork spec 011): the new frame's stepped animations replace the
+        // old ones' timer, even if the window draws without presenting for a while.
+        let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
+        self.schedule_animation_present(elapsed, cx);
 
         #[cfg(feature = "profiler")]
         {
@@ -5319,36 +5326,53 @@ impl Window {
     /// where the circular arcs meet. This will not display well when combined with dashed borders.
     /// Use `Corners::clamp_radii_for_quad_size` if the radii should fit within the bounds.
     pub fn paint_quad(&mut self, quad: PaintQuad) {
-        self.invalidator.debug_assert_paint();
-        let quad = self.scene_quad(quad);
-        self.insert_quad(quad);
+        self.paint_quad_with_fade(quad, None);
     }
 
-    /// HERDR (fork spec 006): paints a quad that is shown and hidden on
-    /// `blink`'s schedule. Each change costs a present, not a redraw: the
-    /// view that paints it is not notified, and a cached view that is reused
-    /// keeps the quad blinking. For a caret, which is one plain rectangle.
-    pub fn paint_blinking_quad(&mut self, quad: PaintQuad, blink: Blink) {
+    // HERDR: a timed fill stays one quad, including rounded corners.
+    pub(crate) fn paint_quad_with_fade(
+        &mut self,
+        quad: PaintQuad,
+        fade: Option<Box<crate::TimedTransformation>>,
+    ) {
         self.invalidator.debug_assert_paint();
-        let quad = self.scene_quad(quad);
-        if quad.background.is_transparent() {
-            return;
-        }
-        self.next_frame.scene.insert_blinking_quad(quad, blink);
-    }
 
-    fn scene_quad(&self, quad: PaintQuad) -> Quad {
         let opacity = self.element_opacity();
-        Quad {
+        let snapped_bounds = self.snap_bounds(quad.bounds);
+        let snapped_border_widths = self.snap_border_widths(quad.border_widths);
+        let quad = Quad {
             order: 0,
-            bounds: self.snap_bounds(quad.bounds),
+            bounds: snapped_bounds,
             content_mask: self.snapped_content_mask(),
             background: quad.background.opacity(opacity),
             border_color: quad.border_color.opacity(opacity),
             corner_radii: quad.corner_radii.scale(self.scale_factor()),
-            border_widths: self.snap_border_widths(quad.border_widths),
+            border_widths: snapped_border_widths,
             border_style: quad.border_style,
+        };
+        if let Some(fade) = fade {
+            if !quad.background.is_transparent() {
+                self.next_frame
+                    .scene
+                    .insert_primitive(crate::Primitive::AnimatedFill(quad, fade));
+            }
+        } else {
+            self.insert_quad(quad);
         }
+    }
+
+    /// ushineko (fork spec 011, from spec 006): paints a quad whose fill follows
+    /// `animation` at present time (a caret's blink: `TimedTransformation::blink`).
+    /// A stepped animation costs a present at each change and no redraw, so a
+    /// cached view that is reused keeps it going.
+    pub fn paint_animated_quad(&mut self, quad: PaintQuad, animation: crate::TimedTransformation) {
+        self.paint_quad_with_fade(quad, Some(Box::new(animation)));
+    }
+
+    /// ushineko (fork spec 011): `at` on the app's synced animation clock, the time
+    /// [`crate::TimedTransformation`] positions are measured on.
+    pub fn animation_clock_at(&self, at: scheduler::Instant, cx: &App) -> Duration {
+        at.saturating_duration_since(cx.synced_animation_epoch)
     }
 
     fn insert_quad(&mut self, quad: Quad) {

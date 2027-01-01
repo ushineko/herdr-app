@@ -4626,18 +4626,21 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             }
 
             // Paint blinking cursors (shared blink state for all carets)
-            // HERDR (fork spec 006): painted on the cursor's schedule, so a blink
-            // presents the frame again and lays nothing out.
+            // HERDR (fork spec 006; spec 011: on upstream's present-time animation):
+            // painted on the cursor's schedule, so a blink presents the frame again
+            // and lays nothing out.
             let blink = self.state.read(cx).blink_cursor.read(cx).blink();
             if focused && show_cursor && let Some(blink) = blink {
+                let animation = blink.animation(window, cx);
                 for cursor_info in prepaint.cursor_infos_with_scroll() {
-                    window.paint_blinking_quad(
-                        fill(
-                            snap_caret_to_device_pixels(cursor_info.bounds, window.scale_factor()),
-                            editor_style.caret,
-                        ),
-                        blink,
+                    let caret = fill(
+                        snap_caret_to_device_pixels(cursor_info.bounds, window.scale_factor()),
+                        editor_style.caret,
                     );
+                    match animation {
+                        Some(animation) => window.paint_animated_quad(caret, animation),
+                        None => window.paint_quad(caret),
+                    }
                 }
             }
 

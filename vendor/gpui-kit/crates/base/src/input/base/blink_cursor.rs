@@ -109,7 +109,7 @@ impl BlinkCursor {
     }
 
     /// HERDR (fork spec 006): a cursor whose caret is painted from
-    /// [`Self::blink`] with `Window::paint_blinking_quad`.
+    /// [`Self::blink`] with `Window::paint_animated_quad`.
     pub(crate) fn painted(cx: &mut Context<Self>) -> Self {
         Self::with_mode(true, cx)
     }
@@ -218,15 +218,15 @@ impl BlinkCursor {
     /// Matches the timer's phases: shown for the first interval (the pause
     /// delay after an edit), then hidden and shown in turn, and shown for good
     /// after the policy's idle timeout.
-    pub(crate) fn blink(&self) -> Option<gpui::Blink> {
+    pub(crate) fn blink(&self) -> Option<CaretBlink> {
         let last_activity = self.last_activity?;
         let Some(interval) = self.policy.interval() else {
-            return Some(gpui::Blink::new(last_activity, Duration::ZERO, Duration::ZERO));
+            return Some(CaretBlink::new(last_activity, Duration::ZERO, Duration::ZERO));
         };
         let (started_at, first) = self.rephased.unwrap_or_else(|| {
             (last_activity, if self.paused { PAUSE_DELAY } else { interval })
         });
-        let blink = gpui::Blink::new(started_at, first, interval);
+        let blink = CaretBlink::new(started_at, first, interval);
         Some(match self.policy.idle_timeout() {
             Some(timeout) => {
                 blink.steady_after((last_activity + timeout).saturating_duration_since(started_at))
@@ -294,6 +294,66 @@ impl BlinkCursor {
                 this.schedule(cx);
             });
         });
+    }
+}
+
+
+/// HERDR (fork spec 006, moved here by fork spec 011): a caret's blink: shown for
+/// `first` from `started_at` (its last focus, edit or move), then hidden and shown
+/// in turn, `interval` each, and shown for good once `steady_after` has passed.
+/// Painted with upstream's present-time animation ([`Self::animation`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CaretBlink {
+    started_at: web_time::Instant,
+    first: Duration,
+    interval: Duration,
+    steady_after: Option<Duration>,
+}
+
+impl CaretBlink {
+    pub(crate) fn new(started_at: web_time::Instant, first: Duration, interval: Duration) -> Self {
+        Self { started_at, first, interval, steady_after: None }
+    }
+
+    /// Stay shown once `after` has passed since `started_at`.
+    pub(crate) fn steady_after(mut self, after: Duration) -> Self {
+        self.steady_after = Some(after);
+        self
+    }
+
+    /// Whether it is shown at `now`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn is_visible_at(&self, now: web_time::Instant) -> bool {
+        let since = now.saturating_duration_since(self.started_at);
+        if self.interval.is_zero()
+            || since < self.first
+            || self.steady_after.is_some_and(|after| since >= after)
+        {
+            return true;
+        }
+        let phase = (since - self.first).as_nanos() / self.interval.as_nanos();
+        phase % 2 == 1
+    }
+
+    /// The caret's fill as upstream's stepped animation on the window's animation
+    /// clock: shown (alpha 1) for the first half of each pass, hidden for the
+    /// second. Passes start one interval before `first` ends, so it shows from
+    /// `started_at` until then. `None`: it doesn't blink (paint it plainly).
+    pub(crate) fn animation(&self, window: &gpui::Window, cx: &App) -> Option<gpui::TimedTransformation> {
+        if self.interval.is_zero() {
+            return None;
+        }
+        let clock = |at: web_time::Instant| window.animation_clock_at(at, cx);
+        let origin = clock(self.started_at + self.first).saturating_sub(self.interval);
+        let animation = gpui::TimedTransformation::new(self.interval * 2)
+            .from(gpui::Transformation::alpha(1.0))
+            .to(gpui::Transformation::alpha(0.0))
+            .with_easing(gpui::Easing::Step)
+            .starting_at(origin);
+        Some(match self.steady_after {
+            Some(after) => animation.settling_at(clock(self.started_at + after)),
+            None => animation,
+        })
     }
 }
 

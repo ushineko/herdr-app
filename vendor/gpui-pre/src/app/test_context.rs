@@ -1035,7 +1035,7 @@ impl VisualTestContext {
 
     /// HERDR (fork spec 006): delivers a frame request to the window, as the
     /// platform's frame source would. Test mode draws while effects flush, so
-    /// this is what presents, and what advances a scene's animations and blinks.
+    /// this is what presents, and what advances a scene's animations.
     pub fn simulate_frame_request(&self) {
         self.test_window(self.window)
             .simulate_frame_request(crate::RequestFrameOptions::default());

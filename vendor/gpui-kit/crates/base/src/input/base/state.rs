@@ -11458,12 +11458,12 @@ mod tests {
             vcx: &VisualTestContext,
             window: gpui::WindowHandle<Root>,
             cx: &mut TestAppContext,
-        ) -> (Vec<bool>, Option<web_time::Instant>) {
+        ) -> (Vec<bool>, Option<Duration>) {
             vcx.simulate_frame_request();
             cx.run_until_parked();
             window
                 .update(cx, |_, window, _| {
-                    (window.blinking_quads_shown(), window.blink_present_due())
+                    (window.animated_fills_shown(), window.animation_present_due())
                 })
                 .unwrap()
         }
@@ -11480,12 +11480,13 @@ mod tests {
 
         let mut seen = Vec::new();
         for _ in 0..6 {
-            let due = window
-                .update(cx, |_, window, _| window.blink_present_due())
-                .unwrap()
-                .expect("a focused caret keeps a present due");
-            cx.executor()
-                .advance_clock(due.saturating_duration_since(cx.executor().now()));
+            let wait = window
+                .update(cx, |_, window, cx| {
+                    let due = window.animation_present_due().expect("a focused caret keeps a present due");
+                    due.saturating_sub(window.animation_clock_at(cx.background_executor().now(), cx))
+                })
+                .unwrap();
+            cx.executor().advance_clock(wait);
             cx.run_until_parked();
             let (shown, _) = present(&vcx, window, cx);
             seen.push(shown[0]);
