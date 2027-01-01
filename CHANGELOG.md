@@ -1,5 +1,31 @@
 # Herdr changelog
 
+## [0.1.21-ushineko.1] - 2026-12-31
+
+A build of the ushineko fork (github.com/ushineko/herdr-app), on top of 0.1.21 and upstream's unreleased changes after it (master at c42f0c0).
+
+### New
+- **Your herd:** onboarding, invites and settings for adding machines.
+- **System notifications** for alerts; on Linux, clicking one brings Herdr forward.
+- The tab picker finds tabs by their pane and terminal names.
+- Approved mods are offered in project spaces.
+- On Windows, an uninstaller and an entry in Installed apps.
+
+### Changed
+- **Less work while output scrolls:** a terminal rebuilds only the rows that changed, and `setShared` redraws only the mod copies that read that key.
+- Mod animations (looping opacity, svg sprites) and a text box's blinking caret run at present time, without laying the window out again.
+- Terminals open off the UI thread, at the pane's actual size.
+- Settings has a refreshed design and navigation.
+
+### Fixed
+- Clipboard shortcuts work in text fields and mod selections.
+- An editor no longer freezes on a very long line.
+- A window keeps drawing after its display sleeps and wakes on macOS.
+- Mod commands no longer fork the whole app when Herdr has no terminal.
+- Windows wheel page scrolling no longer freezes; git branch-drawing glyphs render; kitty images survive synchronized output.
+- Floating windows and blocks hold still during text selection; "go to" labels tabs as the tab bar does.
+- Dependency updates for security advisories (p521, zbus, serde_json) and quickjs-jit 0.14.2 (an async closure crash).
+
 ## [0.1.20-ushineko.3] - 2026-12-31
 
 A build of the ushineko fork (github.com/ushineko/herdr-app), on top of 0.1.20.
