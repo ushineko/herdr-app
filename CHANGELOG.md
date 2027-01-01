@@ -1,5 +1,21 @@
 # Herdr changelog
 
+## [0.1.20-ushineko.3] - 2026-12-31
+
+A build of the ushineko fork (github.com/ushineko/herdr-app), on top of 0.1.20.
+
+### New
+- **Syntax colours for more languages:** put a Sublime Text grammar (`.sublime-syntax`) in `syntaxes/` in Herdr's folder and restart; code views and editors colour the files it claims. A grammar there wins over a built-in one for the same extension, and one that doesn't load is skipped.
+- For mod authors: `syntaxes()` lists the editor's grammars and the extensions each claims. `watchTerminal(address)` resolves on a terminal's next output, shown or not; `nextChange(keys)` waits on the named keys only; `readTerminal(address, { lines })` reads without starting an `hc` process. `TextareaState.set_submit_on_enter(submit)` makes Enter send and Shift+Enter break the line.
+
+### Changed
+- **Less CPU when nothing happens:** the window waits for events instead of checking on a timer, and a mod's view is no longer laid out again on idle frames (a blinking caret used to redraw a whole chat).
+
+### Fixed
+- Markdown tables in a zoomed window no longer wrap cells that fit.
+- In a text box that sends on Enter, editing in the middle no longer sends a line break where the cursor was.
+- A nested tab keeps its place in its stack when another window adopts its terminal.
+
 ## [0.1.20-ushineko.2] - 2026-12-05
 
 A build of the ushineko fork (github.com/ushineko/herdr-app), on top of 0.1.20.
