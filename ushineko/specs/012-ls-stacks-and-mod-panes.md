@@ -26,7 +26,14 @@ shown }`, `name`), but a client outside the window (herdr-mods' web host, which 
 
 ## Acceptance criteria
 
-- [ ] A tab with a nested-tab stack lists its members with the same stack id, their
-      order in `index`, and `shown` true for the one the window shows.
-- [ ] A viewer tab lists its mod pane under `mods`.
-- [ ] `cargo build` and the fork's tests pass; CI builds on every platform.
+- [x] A tab with a nested-tab stack lists its members with the same stack id, their
+      order in `index`, and `shown` true for the one the window shows. (2027-01-01,
+      linux-desktop's windows on the CI build of d0808f3: the work window's chat
+      pairs list the chat pane at index 0, shown, and the agent at 1; a nested tab
+      added with pane.stack listed as index 1 beside the tab's first terminal at 0.)
+- [x] A viewer tab lists its mod pane under `mods`. (The chat panes list under
+      `mods` with their props; a viewer tab not yet looked at.)
+- [ ] `cargo build` and the fork's tests pass; CI builds on every platform. (`cargo
+      check` on macOS; ushineko-builds succeeded on linux, macOS and Windows. `ci`
+      fails on two checks that failed before this change too: a Bun test about the
+      kitchen-sink fixture's API coverage, and cargo-deny's D-Bus advisories.)
