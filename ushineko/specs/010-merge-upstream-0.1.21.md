@@ -7,7 +7,7 @@
 > unreleased master and moves spec 006's caret blink onto upstream's present-time
 > animations.
 
-## Status: INCOMPLETE
+## Status: COMPLETE
 
 ## Context
 
@@ -41,10 +41,20 @@ machine for the modes, and fork spec 005 R5 had made update state send events
 
 ## Acceptance criteria
 
-- [ ] AC1 `cargo test --locked` (herdr-shell, herdr-app, notices) passes on
+- [x] AC1 `cargo test --locked` (herdr-shell, herdr-app, notices) passes on
   linux-desktop; the Mac as far as it did before (its known clipboard failure aside).
-- [ ] AC2 `bun test scripts/docs.test.ts` and `bun scripts/docs.ts check` pass.
-- [ ] AC3 Sandbox (linux-desktop), this build: Settings › Updates shows the modes;
+  (linux-desktop on 0317998: all pass, notices included. The Mac was run on spec 011's
+  merge, which contains this one: all pass but the clipboard test and the notices
+  file, regenerated on linux-desktop. CI's macOS and Windows test jobs passed on
+  0317998.)
+- [x] AC2 `bun test scripts/docs.test.ts` and `bun scripts/docs.ts check` pass.
+- [x] AC3 Sandbox (linux-desktop), this build: Settings › Updates shows the modes;
   nested tabs (a stack, switching, the chat's split chip), a `.blood` file coloured,
-  `herdr-app status` without errors.
-- [ ] AC4 CI builds linux, macOS and Windows; `ci` fails no more than before.
+  `herdr-app status` without errors. (Sandbox on 0317998: stack, switching, the chip,
+  `.blood` coloured, no errors. A build from source shows "This build updates with
+  git" and no modes, so the modes were seen on the installed CI build of spec 011's
+  merge on mac-laptop, by the operator, 2026-12-31.)
+- [x] AC4 CI builds linux, macOS and Windows; `ci` fails no more than before.
+  (0317998: `ushineko-builds` built all three; `ci` failed in the dependencies job,
+  on p521 and zbus advisories, and the kitchen-sink TypeScript guard on linux, as
+  before the merge.)
