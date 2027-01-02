@@ -1295,6 +1295,32 @@ fn reader(reads: Rc<RefCell<LiveReads>>, key: &'static str, f: fn(&Snapshot) -> 
 }
 
 /// Reads in callbacks and child views count too: keep their dependencies until the copy unloads.
+/// What mods read, as one value, for `herdr-app ls --api` (ushineko spec 013): a client
+/// outside the window (herdr-mods' web host, which runs the desktop's bar mods in a
+/// browser) gets the same `spaces()`, `panes()`, `agents()`, `terminals()`, `focused()`,
+/// `machines()`, `window()`, `layout()` and `layoutOptions()` a mod here gets, with
+/// `theme()`, `settings()` and `keys()`. Pane scroll metrics and program backgrounds,
+/// which move with output, are left out.
+pub fn api_state() -> Value {
+    let keys: Vec<Value> = crate::keys::listing().into_iter().map(|(s, k, a)| json!({ "section": s, "keys": k, "action": a })).collect();
+    SNAPSHOT.with_borrow(|s| {
+        json!({
+            "spaces": s.spaces,
+            "panes": s.panes,
+            "agents": s.agents,
+            "terminals": s.terminals,
+            "focused": s.focused,
+            "machines": s.machines,
+            "window": s.window,
+            "layout": s.layout,
+            "layout_options": s.layout_options,
+            "theme": serde_json::to_value(&*crate::settings::theme()).unwrap_or(Value::Null),
+            "settings": serde_json::to_value(&*crate::settings::get()).unwrap_or(Value::Null),
+            "keys": keys,
+        })
+    })
+}
+
 pub fn snapshot_changed(copy: u64) -> bool {
     LIVE_READS.with_borrow(|copies| {
         copies.get(&copy).and_then(Weak::upgrade).is_some_and(|reads| {
@@ -2584,6 +2610,24 @@ mod tests {
             finish_shared();
         }).join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ushineko spec 013: `ls --api` is what mods read.
+    #[test]
+    fn api_state_is_what_mods_read() {
+        std::thread::spawn(|| {
+            let spaces = json!([{"id":"sp1","name":"mods","tabs":[{"id":"tb1","name":"1","active":true}]}]);
+            publish_spaces(spaces.clone());
+            publish_panes(json!([{"pane":"p1","terminal":"t1","tab":"tb1"}]));
+            publish_terminals(json!([{"address":"t1"}]));
+            let state = api_state();
+            assert_eq!(state["spaces"], spaces);
+            assert_eq!(state["panes"][0]["pane"], "p1");
+            assert_eq!(state["terminals"][0]["address"], "t1");
+            assert!(state["theme"].is_object(), "theme() is there");
+            assert!(state["settings"].is_object(), "settings() is there");
+            assert!(state["keys"].is_array(), "keys() is there");
+        }).join().unwrap();
     }
 
     #[test]

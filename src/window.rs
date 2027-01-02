@@ -5168,6 +5168,10 @@ impl AppWindow {
             return json!({ "ok": true });
         }
         if cmd.get("ls").is_some() {
+            // ushineko spec 013: `ls --api`, what mods read.
+            if cmd.get("api").is_some() {
+                return crate::mods::api_state();
+            }
             return self.world();
         }
         if cmd.get("status").is_some() {
