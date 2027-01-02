@@ -4,7 +4,7 @@
 > there): running the desktop's bar mods (spaces-bar, terminals-bar-proc, dock-tabs)
 > in a browser, with the window's real state.
 
-## Status: INCOMPLETE
+## Status: COMPLETE
 
 ## Context
 
@@ -28,12 +28,18 @@ the panel colours derived from a theme file).
 
 ## Acceptance criteria
 
-- [ ] `herdr-app ls --api` in a running window prints the nine values and `theme`,
-      `settings`, `keys`; `spaces` and `panes` match what a mod reads.
-- [ ] `herdr-app ls` prints what it did before.
-- [ ] A unit test: the value holds what was published, and `theme`, `settings`,
-      `keys`.
-- [ ] CI's builds pass for Linux, macOS and Windows.
+- [x] `herdr-app ls --api` in a running window prints the nine values and `theme`,
+      `settings`, `keys`; `spaces` and `panes` match what a mod reads. (2027-01-01, both
+      linux-desktop windows on the CI build of 8f53f2c: twelve keys; herdr-mods' web
+      host runs the window's spaces-bar, terminals-bar-proc and dock-tabs on them, and
+      they draw what the window's copies draw.)
+- [x] `herdr-app ls` prints what it did before. (`recent`, `spaces`.)
+- [x] A unit test: the value holds what was published, and `theme`, `settings`,
+      `keys`. (`mods::tests::api_state_is_what_mods_read`; the binary's 791 tests pass
+      on mac-laptop.)
+- [x] CI's builds pass for Linux, macOS and Windows. (`ushineko-builds` passed; `ci`
+      fails cargo-deny's advisories and the Bun API-coverage test, as it did before this
+      change.)
 
 ## Test strategy
 
